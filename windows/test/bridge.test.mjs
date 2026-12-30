@@ -11,6 +11,7 @@ import {
   verifyBearerToken,
   readRolloutSlice,
   PcBridgeReverseWatcher,
+  loadConfigFile,
 } from '../theta-win-bridge.mjs';
 
 const TEST_TOKEN = 'a'.repeat(64);
@@ -280,6 +281,20 @@ test('PcBridgeReverseWatcher establishes, restores after reconnect, and removes 
   await watcher.stop();
   assert.equal(reverseMapped, false);
   assert.ok(calls.some((c) => c.endsWith('reverse --remove tcp:4590')));
+});
+
+test('loadConfigFile parses UTF-8 BOM-prefixed JSON written by PowerShell 5.1', () => {
+  const dir = makeTempDir('theta-bridge-bom-');
+  const cfgPath = path.join(dir, 'config.json');
+  try {
+    fs.writeFileSync(cfgPath, '\uFEFF{"host":"127.0.0.1","port":4590,"viaPcBridge":true}\r\n', 'utf8');
+    const cfg = loadConfigFile(cfgPath);
+    assert.equal(cfg.host, '127.0.0.1');
+    assert.equal(cfg.port, 4590);
+    assert.equal(cfg.viaPcBridge, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('Live smoke test: bridge connects to real codex app-server and agy acp when installed', async (t) => {

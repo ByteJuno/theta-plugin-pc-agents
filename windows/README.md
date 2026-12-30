@@ -70,6 +70,17 @@ node .\windows\theta-win-bridge.mjs --via-pcbridge --pcbridge-serial 127.0.0.1:1
 
 ## 4. 常见问题排查
 
+0. **只装了桌面端 App，脚本提示 `Codex CLI : NOT FOUND` 或 `Antigravity CLI : NOT FOUND`**：
+   桌面端 GUI 不一定会把 CLI 加进 `PATH`，请在 PowerShell 装一下对应 CLI（装完重新跑一次 `install-windows.ps1` 自动更新路径）：
+   ```powershell
+   # 安装 Codex CLI（与桌面端共用 %USERPROFILE%\.codex\ 会话库）
+   npm install -g @openai/codex
+
+   # 安装 Antigravity CLI (agy，默认装到 %LOCALAPPDATA%\agy\bin\agy.exe)
+   irm https://antigravity.google/cli/install.ps1 | iex
+   ```
+   然后分别运行一次 `codex login` 与 `agy login` 完成登录（若已复用桌面端登录态则跳过）。
+
 1. **`-ViaPcBridge` 提示 `adb binary not found`**：安装 Android SDK Platform-Tools 并确保 `adb.exe` 在 `PATH` 或 `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`。
 2. **手机连 `http://127.0.0.1:4590` 超时**：
    - 在电脑执行 `adb -s 127.0.0.1:18583 get-state`，确认返回 `device`（PC Bridge 已连上）；

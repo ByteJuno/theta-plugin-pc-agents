@@ -38,7 +38,8 @@ New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 $ExistingToken = ""
 if ((Test-Path $ConfigPath) -and (-not $RotateToken)) {
   try {
-    $Existing = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+    $ExistingRaw = (Get-Content $ConfigPath -Raw -Encoding UTF8).TrimStart([char]0xFEFF)
+    $Existing = $ExistingRaw | ConvertFrom-Json
     $ExistingToken = [string]$Existing.token
   } catch {
     $ExistingToken = ""
@@ -53,12 +54,53 @@ if ([string]::IsNullOrWhiteSpace($ExistingToken)) {
   $Token = $ExistingToken
 }
 
-$CodexBin = ""
-$AgyBin = ""
-$CodexCmd = Get-Command codex -ErrorAction SilentlyContinue
-if ($CodexCmd) { $CodexBin = $CodexCmd.Source }
-$AgyCmd = Get-Command agy -ErrorAction SilentlyContinue
-if ($AgyCmd) { $AgyBin = $AgyCmd.Source }
+function Find-CodexBinary {
+  $Cmd = Get-Command codex -ErrorAction SilentlyContinue
+  if ($Cmd) { return $Cmd.Source }
+  $Candidates = @()
+  if ($env:APPDATA) { $Candidates += (Join-Path $env:APPDATA "npm\codex.cmd") }
+  if ($env:LOCALAPPDATA) {
+    $Candidates += (Join-Path $env:LOCALAPPDATA "Programs\OpenAI\Codex\bin\codex.exe")
+    $Candidates += (Join-Path $env:LOCALAPPDATA "Programs\codex\codex.exe")
+  }
+  $VscodeExt = Join-Path $env:USERPROFILE ".vscode\extensions"
+  if (Test-Path $VscodeExt) {
+    Get-ChildItem -Path $VscodeExt -Directory -Filter "openai.chatgpt-*" -ErrorAction SilentlyContinue |
+      Sort-Object Name -Descending |
+      ForEach-Object { $Candidates += (Join-Path $_.FullName "bin\windows-x86_64\codex.exe") }
+  }
+  try {
+    $Pkg = Get-AppxPackage -Name "OpenAI.Codex" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($Pkg -and $Pkg.InstallLocation) {
+      $Candidates += (Join-Path $Pkg.InstallLocation "app\resources\codex.exe")
+      $Candidates += (Join-Path $Pkg.InstallLocation "resources\codex.exe")
+    }
+  } catch {
+    # ignore Appx query errors
+  }
+  foreach ($C in $Candidates) {
+    if ($C -and (Test-Path $C -PathType Leaf)) { return $C }
+  }
+  return ""
+}
+
+function Find-AgyBinary {
+  $Cmd = Get-Command agy -ErrorAction SilentlyContinue
+  if ($Cmd) { return $Cmd.Source }
+  $Candidates = @()
+  if ($env:LOCALAPPDATA) {
+    $Candidates += (Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe")
+    $Candidates += (Join-Path $env:LOCALAPPDATA "Programs\Antigravity\resources\app\bin\agy.exe")
+  }
+  $Candidates += (Join-Path $env:USERPROFILE ".local\bin\agy.exe")
+  foreach ($C in $Candidates) {
+    if ($C -and (Test-Path $C -PathType Leaf)) { return $C }
+  }
+  return ""
+}
+
+$CodexBin = Find-CodexBinary
+$AgyBin = Find-AgyBinary
 
 $TailscaleIp = ""
 if (Get-Command tailscale -ErrorAction SilentlyContinue) {
@@ -102,7 +144,8 @@ $Config = [ordered]@{
 }
 
 Write-Host "[2/5] Writing config to $ConfigPath..."
-$Config | ConvertTo-Json -Depth 5 | Set-Content -Path $ConfigPath -Encoding UTF8
+$ConfigJson = $Config | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText($ConfigPath, $ConfigJson + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 
 if ($ViaPcBridge) {
   Write-Host "[3/5] PC Bridge mode enabled: bound to 127.0.0.1 only, no firewall rule needed."
@@ -158,6 +201,17 @@ if ($ViaPcBridge) {
   Write-Host "  Tailscale IPv4  : $(if ($TailscaleIp) { $TailscaleIp } else { 'NOT DETECTED' })"
 }
 Write-Host "  Bridge URL      : $ConnectUrl"
+if (-not $CodexBin -or -not $AgyBin) {
+  Write-Host ""
+  Write-Host "Missing CLI tools detected (desktop GUI apps alone do not always expose CLIs):" -ForegroundColor Yellow
+  if (-not $CodexBin) {
+    Write-Host "  Install Codex CLI       : npm install -g @openai/codex"
+  }
+  if (-not $AgyBin) {
+    Write-Host "  Install Antigravity CLI : irm https://antigravity.google/cli/install.ps1 | iex"
+  }
+  Write-Host "  After installing, re-run this script to refresh config.json paths."
+}
 Write-Host ""
 Write-Host "Copy this pairing link into Theta -> Settings -> PC Agents:" -ForegroundColor Yellow
 Write-Host $PairUri

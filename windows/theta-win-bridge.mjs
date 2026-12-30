@@ -131,10 +131,24 @@ function defaultWindowsSearchDirs() {
   const dirs = [path.join(home, '.local', 'bin'), path.join(home, '.npm-global', 'bin')];
   if (process.env.APPDATA) dirs.push(path.join(process.env.APPDATA, 'npm'));
   if (process.env.LOCALAPPDATA) {
+    dirs.push(path.join(process.env.LOCALAPPDATA, 'agy', 'bin'));
+    dirs.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'));
     dirs.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'codex'));
+    dirs.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Antigravity', 'resources', 'app', 'bin'));
     dirs.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'antigravity'));
     dirs.push(path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'));
     dirs.push(path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'platform-tools'));
+  }
+  const vscodeExtDir = path.join(home, '.vscode', 'extensions');
+  try {
+    for (const name of fs.readdirSync(vscodeExtDir)) {
+      if (name.startsWith('openai.chatgpt-')) {
+        const candidate = path.join(vscodeExtDir, name, 'bin', 'windows-x86_64');
+        if (fs.existsSync(candidate)) dirs.push(candidate);
+      }
+    }
+  } catch {
+    // ignore missing VS Code extensions directory
   }
   return dirs;
 }
@@ -920,10 +934,11 @@ function parseCliArgs(argv) {
   return out;
 }
 
-function loadConfigFile(configPath) {
+export function loadConfigFile(configPath) {
   const p = configPath || path.join(os.homedir(), '.theta-pc-agents', 'config.json');
   if (!fs.existsSync(p)) return {};
-  return JSON.parse(fs.readFileSync(p, 'utf8'));
+  const raw = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '');
+  return JSON.parse(raw);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
