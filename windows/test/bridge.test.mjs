@@ -297,6 +297,81 @@ test('loadConfigFile parses UTF-8 BOM-prefixed JSON written by PowerShell 5.1', 
   }
 });
 
+test('StdioJsonRpcHub caches initialize handshake and deduplicates initialized across reconnects', async () => {
+  const dir = makeTempDir('theta-bridge-init-cache-');
+  const strictWorker = path.join(dir, 'strict-worker.mjs');
+  fs.writeFileSync(strictWorker, `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+let initCount = 0;
+let initializedNotifCount = 0;
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    initCount += 1;
+    if (initCount > 1) {
+      console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32600, message: 'Already initialized' } }));
+    } else {
+      setTimeout(() => {
+        console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, initCount } }));
+      }, 40);
+    }
+  } else if (msg.method === 'initialized') {
+    initializedNotifCount += 1;
+  } else if (msg.method === 'stats') {
+    console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { initCount, initializedNotifCount } }));
+  }
+});
+`);
+  const bridge = createBridgeServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: TEST_TOKEN,
+    codexBin: process.execPath,
+    codexArgs: [strictWorker],
+    acpProfiles: [],
+    logger: () => {},
+  });
+  const port = await bridge.start();
+  try {
+    // Concurrent initialize from two clients must coalesce into one worker call
+    const c1 = await openWs(`ws://127.0.0.1:${port}/ws/codex`, TEST_TOKEN);
+    const c2 = await openWs(`ws://127.0.0.1:${port}/ws/codex`, TEST_TOKEN);
+    c1.ws.send(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'initialize', params: {} }));
+    c2.ws.send(JSON.stringify({ jsonrpc: '2.0', id: 20, method: 'initialize', params: {} }));
+    const [r1, r2] = await Promise.all([
+      c1.waitFor((m) => m.id === 10),
+      c2.waitFor((m) => m.id === 20),
+    ]);
+    assert.equal(r1.error, undefined);
+    assert.equal(r2.error, undefined);
+    assert.equal(r1.result.initCount, 1);
+    assert.equal(r2.result.initCount, 1);
+
+    c1.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'initialized' }));
+    c2.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'initialized' }));
+    c1.ws.close();
+    c2.ws.close();
+
+    // Reconnecting client gets cached initialize response without hitting Already initialized
+    const c3 = await openWs(`ws://127.0.0.1:${port}/ws/codex`, TEST_TOKEN);
+    c3.ws.send(JSON.stringify({ jsonrpc: '2.0', id: 30, method: 'initialize', params: {} }));
+    const r3 = await c3.waitFor((m) => m.id === 30);
+    assert.equal(r3.error, undefined);
+    assert.equal(r3.result.initCount, 1);
+    c3.ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'initialized' }));
+
+    c3.ws.send(JSON.stringify({ jsonrpc: '2.0', id: 31, method: 'stats', params: {} }));
+    const stats = await c3.waitFor((m) => m.id === 31);
+    assert.equal(stats.result.initCount, 1);
+    assert.equal(stats.result.initializedNotifCount, 1);
+    c3.ws.close();
+  } finally {
+    await bridge.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Live smoke test: bridge connects to real codex app-server and agy acp when installed', async (t) => {
   const bridge = createBridgeServer({
     host: '127.0.0.1',

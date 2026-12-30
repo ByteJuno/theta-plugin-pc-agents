@@ -26,18 +26,29 @@ data class AcpCapabilities(
  */
 object AcpProtocol {
     suspend fun initialize(client: JsonRpcWebSocketClient): AcpCapabilities {
-        val res = client.request(
-            method = "initialize",
-            params = buildJsonObject {
-                put("protocolVersion", 1)
-                putJsonObject("clientCapabilities") {}
-                putJsonObject("clientInfo") {
-                    put("name", "theta-pc-agents")
-                    put("version", "0.1.0")
-                }
-            },
-            timeoutMs = 15_000L,
-        )
+        val res = try {
+            client.request(
+                method = "initialize",
+                params = buildJsonObject {
+                    put("protocolVersion", 1)
+                    putJsonObject("clientCapabilities") {}
+                    putJsonObject("clientInfo") {
+                        put("name", "theta-pc-agents")
+                        put("version", "0.2.1")
+                    }
+                },
+                timeoutMs = 15_000L,
+            )
+        } catch (e: JsonRpcException) {
+            if (CodexProtocol.isAlreadyInitializedError(e.message)) {
+                return AcpCapabilities(
+                    loadSession = true,
+                    supportsList = true,
+                    supportsResume = true,
+                )
+            }
+            throw e
+        }
         val agentInfo = res["agentInfo"] as? JsonObject
         val caps = res["agentCapabilities"] as? JsonObject
         val sessCaps = (caps?.get("sessionCapabilities") ?: caps?.get("session_capabilities")) as? JsonObject

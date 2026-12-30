@@ -471,6 +471,98 @@ class PcAgentsPluginTest {
         assertEquals(MarkdownBlock.CodeBlock("kotlin", "val x = 1"), blocks[6])
         assertEquals(MarkdownBlock.CodeBlock("diff", "+added"), blocks[7])
     }
+
+    @Test
+    fun codexAlreadyInitializedAndLegacyThreadListFallback() = runBlocking {
+        val server = MockWebServer()
+        val listCalls = CopyOnWriteArrayList<JsonObject>()
+        var initializedNotifications = 0
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.target
+                return when {
+                    path.startsWith("/api/info") -> MockResponse.Builder()
+                        .code(200)
+                        .addHeader("Content-Type", "application/json")
+                        .body(
+                            """
+                            {
+                              "bridgeVersion": "0.1.0",
+                              "hostname": "WIN-LEGACY",
+                              "platform": "win32",
+                              "codex": {"available": true, "version": "codex-cli 0.162.0-alpha.17.2", "mode": "stdio"},
+                              "acpProfiles": [],
+                              "defaultRoots": ["C:\\Users\\Dev"]
+                            }
+                            """.trimIndent(),
+                        )
+                        .build()
+                    path.startsWith("/ws/codex") -> MockResponse.Builder()
+                        .webSocketUpgrade(object : WebSocketListener() {
+                            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                                webSocket.close(code, reason)
+                            }
+                            override fun onMessage(webSocket: WebSocket, text: String) {
+                                val msg = json.parseToJsonElement(text).jsonObject
+                                val method = msg["method"]?.jsonPrimitive?.contentOrNull
+                                val id = msg["id"]
+                                when (method) {
+                                    "initialize" -> webSocket.send(
+                                        """{"jsonrpc":"2.0","id":$id,"error":{"code":-32600,"message":"Already initialized"}}""",
+                                    )
+                                    "initialized" -> initializedNotifications += 1
+                                    "thread/loaded/list" -> webSocket.send(
+                                        """{"jsonrpc":"2.0","id":$id,"result":{"data":[]}}""",
+                                    )
+                                    "thread/list" -> {
+                                        val params = msg["params"]?.jsonObject ?: buildJsonObject {}
+                                        listCalls += params
+                                        if ("sortDirection" in params || "sourceKinds" in params) {
+                                            webSocket.send(
+                                                """{"jsonrpc":"2.0","id":$id,"error":{"code":-32602,"message":"Invalid params: unknown field `sortDirection`"}}""",
+                                            )
+                                        } else {
+                                            webSocket.send(
+                                                """{"jsonrpc":"2.0","id":$id,"result":{"data":[{"id":"th-user-1","name":"Real Session","cwd":"C:\\Users\\Dev","status":{"type":"idle"},"updatedAt":1767000200,"source":"cli"},{"id":"th-sub-1","name":"Subagent","cwd":"C:\\Users\\Dev","status":{"type":"idle"},"updatedAt":1767000300,"source":{"subAgent":"review"}}]}}""",
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        })
+                        .build()
+                    else -> MockResponse.Builder().code(404).build()
+                }
+            }
+        }
+        server.start()
+        val fakeCtx = FakePluginContext()
+        val controller = PcAgentsController(fakeCtx)
+        try {
+            val saved = controller.saveHost(
+                PcHostConfig(id = "pc-legacy", name = "Legacy PC", baseUrl = "http://127.0.0.1:${server.port}"),
+                newToken = "tok",
+            )
+            assertTrue(saved.exceptionOrNull()?.stackTraceToString() ?: "saveHost failed", saved.isSuccess)
+            val sessions = controller.sessions.value
+            assertEquals(1, sessions.size)
+            assertEquals("th-user-1", sessions.single().key.sessionId)
+            val status = controller.hostStatuses.value.single()
+            assertTrue(status.bridgeOnline)
+            assertNull(status.lastError)
+            assertEquals(1, status.sessionCount)
+            assertEquals(0, initializedNotifications)
+            assertEquals(2, listCalls.size)
+            assertTrue("sortDirection" in listCalls[0])
+            assertFalse("sortDirection" in listCalls[1])
+        } finally {
+            controller.shutdownForDisable()
+            fakeCtx.scope.cancel()
+            kotlinx.coroutines.delay(150)
+            server.close()
+        }
+    }
 }
 
 private class FakePluginContext : PluginContext {

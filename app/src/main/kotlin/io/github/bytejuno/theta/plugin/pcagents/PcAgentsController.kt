@@ -61,6 +61,7 @@ class PcAgentsController(
     private val pendingApprovalsBySession = ConcurrentHashMap<RemoteSessionKey, MutableMap<String, PendingApproval>>()
     private val hostErrors = ConcurrentHashMap<String, String>()
     private val hostInfos = ConcurrentHashMap<String, BridgeHostInfo>()
+    private val bridgeReachable = ConcurrentHashMap<String, Boolean>()
 
     private val _settings = MutableStateFlow(PcAgentsSettings())
     val settings: StateFlow<PcAgentsSettings> = _settings.asStateFlow()
@@ -177,6 +178,7 @@ class PcAgentsController(
         resetHostConnections(hostId)
         hostErrors.remove(hostId)
         hostInfos.remove(hostId)
+        bridgeReachable.remove(hostId)
         pendingApprovalsBySession.keys.filter { it.hostId == hostId }.forEach { pendingApprovalsBySession.remove(it) }
         withContext(Dispatchers.IO) {
             runCatching { ctx.secrets.remove(PcAgentsConfig.tokenSecretKey(hostId)) }
@@ -230,8 +232,13 @@ class PcAgentsController(
         val cfg = getHostConfig(hostId) ?: throw IllegalStateException("未找到主机配置")
         val token = getHostToken(hostId)
         if (cfg.connectionMode == HostConnectionMode.BRIDGE) {
-            val info = bridgeHttp.fetchInfo(cfg.baseUrl, token)
-            hostInfos[cfg.id] = info
+            val info = runCatching { bridgeHttp.fetchInfo(cfg.baseUrl, token) }
+                .onSuccess {
+                    hostInfos[cfg.id] = it
+                    bridgeReachable[cfg.id] = true
+                }
+                .onFailure { bridgeReachable[cfg.id] = false }
+                .getOrThrow()
             val codexCheck = if (info.codex.available) {
                 runCatching {
                     val client = ensureCodexClient(cfg)
@@ -312,8 +319,14 @@ class PcAgentsController(
 
         if (cfg.connectionMode == HostConnectionMode.BRIDGE) {
             runCatching { bridgeHttp.fetchInfo(cfg.baseUrl, token) }
-                .onSuccess { hostInfos[cfg.id] = it }
-                .onFailure { anyError = it.message ?: it.javaClass.simpleName }
+                .onSuccess {
+                    hostInfos[cfg.id] = it
+                    bridgeReachable[cfg.id] = true
+                }
+                .onFailure {
+                    bridgeReachable[cfg.id] = false
+                    anyError = it.message ?: it.javaClass.simpleName
+                }
         }
 
         // Codex threads
@@ -985,7 +998,7 @@ class PcAgentsController(
                 baseUrl = cfg.baseUrl,
                 mode = cfg.connectionMode,
                 enabled = cfg.enabled,
-                bridgeOnline = hostInfos.containsKey(cfg.id) && hostErrors[cfg.id] == null,
+                bridgeOnline = bridgeReachable[cfg.id] == true,
                 codexWsState = codexState,
                 acpWsStates = acpMap,
                 info = hostInfos[cfg.id],

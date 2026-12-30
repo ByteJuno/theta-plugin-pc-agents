@@ -24,23 +24,36 @@ import kotlinx.serialization.json.putJsonObject
 object CodexProtocol {
     private val json = Json { ignoreUnknownKeys = true }
 
+    fun isAlreadyInitializedError(message: String?): Boolean {
+        val lower = message?.lowercase() ?: return false
+        return lower.contains("already initialized")
+    }
+
     suspend fun initialize(client: JsonRpcWebSocketClient): JsonObject {
-        val result = client.request(
-            method = "initialize",
-            params = buildJsonObject {
-                putJsonObject("clientInfo") {
-                    put("name", "theta-pc-agents")
-                    put("title", "Theta PC Agents")
-                    put("version", "0.2.0")
-                }
-                putJsonObject("capabilities") {
-                    put("experimentalApi", true)
-                }
-            },
-            timeoutMs = 15_000L,
-        )
-        client.notify("initialized")
-        return result
+        return try {
+            val result = client.request(
+                method = "initialize",
+                params = buildJsonObject {
+                    putJsonObject("clientInfo") {
+                        put("name", "theta-pc-agents")
+                        put("title", "Theta PC Agents")
+                        put("version", "0.2.1")
+                    }
+                    putJsonObject("capabilities") {
+                        put("experimentalApi", true)
+                    }
+                },
+                timeoutMs = 15_000L,
+            )
+            client.notify("initialized")
+            result
+        } catch (e: JsonRpcException) {
+            if (isAlreadyInitializedError(e.message)) {
+                buildJsonObject { put("alreadyInitialized", true) }
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun listThreads(
@@ -49,25 +62,37 @@ object CodexProtocol {
         includeSubagents: Boolean = false,
         cwdFilter: String? = null,
     ): List<JsonObject> {
-        val res = client.request(
-            method = "thread/list",
-            params = buildJsonObject {
-                put("limit", limit)
-                put("archived", false)
-                put("sortKey", "updated_at")
-                put("sortDirection", "desc")
-                if (!includeSubagents) {
-                    putJsonArray("sourceKinds") {
-                        add(JsonPrimitive("cli"))
-                        add(JsonPrimitive("vscode"))
-                        add(JsonPrimitive("appServer"))
-                    }
+        val fullParams = buildJsonObject {
+            put("limit", limit)
+            put("archived", false)
+            put("sortKey", "updated_at")
+            put("sortDirection", "desc")
+            if (!includeSubagents) {
+                putJsonArray("sourceKinds") {
+                    add(JsonPrimitive("cli"))
+                    add(JsonPrimitive("vscode"))
+                    add(JsonPrimitive("appServer"))
                 }
-                if (!cwdFilter.isNullOrBlank()) {
-                    put("cwd", cwdFilter)
-                }
-            },
-        )
+            }
+            if (!cwdFilter.isNullOrBlank()) {
+                put("cwd", cwdFilter)
+            }
+        }
+        val res = try {
+            client.request(method = "thread/list", params = fullParams)
+        } catch (e: JsonRpcException) {
+            if (e.code == -32602 ||
+                e.message.contains("invalid", ignoreCase = true) ||
+                e.message.contains("unknown field", ignoreCase = true)
+            ) {
+                client.request(
+                    method = "thread/list",
+                    params = buildJsonObject { put("limit", limit) },
+                )
+            } else {
+                throw e
+            }
+        }
         return (res["data"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
     }
 

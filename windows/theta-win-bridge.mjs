@@ -8,7 +8,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 
-const BRIDGE_VERSION = '0.1.0';
+const BRIDGE_VERSION = '0.2.1';
 const DEFAULT_PORT = 4590;
 const DEFAULT_PCBRIDGE_SERIAL = '127.0.0.1:18583';
 const EVENT_BUFFER_LIMIT = 500;
@@ -385,13 +385,17 @@ export class StdioJsonRpcHub {
     this.child = null;
     this.rl = null;
     this.clients = new Set();
-    this.pendingRequests = new Map(); // internalId -> { client, originalId }
+    this.pendingRequests = new Map(); // internalId -> { client, originalId, isInitialize? }
     this.openServerRequests = new Map(); // string(serverReqId) -> raw JSON line
     this.eventBuffer = []; // [{ seq, raw }]
     this.nextInternalId = 1;
     this.eventSeq = 0;
     this.stderrTail = [];
     this.shuttingDown = false;
+    this.cachedInitResult = null;
+    this.initRequestInternalId = null;
+    this.pendingInitClients = []; // [{ client, originalId }]
+    this.workerInitializedNotified = false;
   }
 
   get isRunning() {
@@ -455,8 +459,15 @@ export class StdioJsonRpcHub {
     ws.on('close', () => {
       this.clients.delete(ws);
       for (const [intId, entry] of this.pendingRequests.entries()) {
-        if (entry.client === ws) this.pendingRequests.delete(intId);
+        if (entry.client === ws) {
+          if (entry.isInitialize) {
+            entry.client = null;
+          } else {
+            this.pendingRequests.delete(intId);
+          }
+        }
       }
+      this.pendingInitClients = this.pendingInitClients.filter((e) => e.client !== ws);
     });
     ws.on('error', () => {
       this.clients.delete(ws);
@@ -486,6 +497,25 @@ export class StdioJsonRpcHub {
     const hasId = msg.id !== undefined && msg.id !== null;
 
     if (hasMethod && hasId) {
+      if (msg.method === 'initialize') {
+        // Replay cached handshake for reconnecting / additional clients so long-lived
+        // stdio workers (e.g. codex app-server) never fail with "Already initialized".
+        if (this.cachedInitResult !== null) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: this.cachedInitResult }));
+          }
+          return;
+        }
+        if (this.initRequestInternalId !== null) {
+          this.pendingInitClients.push({ client: ws, originalId: msg.id });
+          return;
+        }
+        const internalId = this.nextInternalId++;
+        this.initRequestInternalId = internalId;
+        this.pendingRequests.set(internalId, { client: ws, originalId: msg.id, isInitialize: true });
+        this.#writeLine(JSON.stringify({ ...msg, id: internalId }));
+        return;
+      }
       // Client -> Worker RPC request: remap ID so multiple/reconnecting clients never collide
       const internalId = this.nextInternalId++;
       this.pendingRequests.set(internalId, { client: ws, originalId: msg.id });
@@ -495,7 +525,11 @@ export class StdioJsonRpcHub {
       this.openServerRequests.delete(String(msg.id));
       this.#writeLine(JSON.stringify(msg));
     } else {
-      // Client -> Worker notification (e.g. initialized)
+      // Client -> Worker notification (deduplicate `initialized` per worker lifetime)
+      if (hasMethod && msg.method === 'initialized') {
+        if (this.workerInitializedNotified) return;
+        this.workerInitializedNotified = true;
+      }
       this.#writeLine(JSON.stringify(msg));
     }
   }
@@ -520,7 +554,23 @@ export class StdioJsonRpcHub {
       const pending = Number.isInteger(key) ? this.pendingRequests.get(key) : undefined;
       if (pending) {
         this.pendingRequests.delete(key);
-        if (pending.client.readyState === WebSocket.OPEN) {
+        if (pending.isInitialize) {
+          this.initRequestInternalId = null;
+          if (!msg.error && msg.result !== undefined) {
+            this.cachedInitResult = msg.result;
+          }
+          if (pending.client && pending.client.readyState === WebSocket.OPEN) {
+            pending.client.send(JSON.stringify({ ...msg, id: pending.originalId }));
+          }
+          const waiters = this.pendingInitClients.splice(0);
+          for (const waiter of waiters) {
+            if (waiter.client && waiter.client.readyState === WebSocket.OPEN) {
+              waiter.client.send(JSON.stringify({ ...msg, id: waiter.originalId }));
+            }
+          }
+          return;
+        }
+        if (pending.client && pending.client.readyState === WebSocket.OPEN) {
           pending.client.send(JSON.stringify({ ...msg, id: pending.originalId }));
         }
         return;
@@ -564,12 +614,15 @@ export class StdioJsonRpcHub {
 
   #handleExit(reason) {
     this.child = null;
+    this.cachedInitResult = null;
+    this.initRequestInternalId = null;
+    this.workerInitializedNotified = false;
     if (this.rl) {
       try { this.rl.close(); } catch { /* ignore */ }
       this.rl = null;
     }
     for (const [intId, entry] of this.pendingRequests.entries()) {
-      if (entry.client.readyState === WebSocket.OPEN) {
+      if (entry.client && entry.client.readyState === WebSocket.OPEN) {
         entry.client.send(JSON.stringify({
           jsonrpc: '2.0',
           id: entry.originalId,
@@ -578,11 +631,24 @@ export class StdioJsonRpcHub {
       }
       this.pendingRequests.delete(intId);
     }
+    for (const waiter of this.pendingInitClients.splice(0)) {
+      if (waiter.client && waiter.client.readyState === WebSocket.OPEN) {
+        waiter.client.send(JSON.stringify({
+          jsonrpc: '2.0',
+          id: waiter.originalId,
+          error: { code: -32001, message: reason },
+        }));
+      }
+    }
     this.openServerRequests.clear();
   }
 
   stop() {
     this.shuttingDown = true;
+    this.cachedInitResult = null;
+    this.initRequestInternalId = null;
+    this.pendingInitClients = [];
+    this.workerInitializedNotified = false;
     for (const ws of this.clients) {
       try { ws.close(1001, 'Bridge shutting down'); } catch { /* ignore */ }
     }
