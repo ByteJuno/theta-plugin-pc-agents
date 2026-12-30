@@ -1,0 +1,171 @@
+<#
+.SYNOPSIS
+  Install and configure Theta PC Agents Bridge on Windows (Tailscale + Codex + Antigravity).
+#>
+param(
+  [int]$Port = 4590,
+  [string]$DefaultCwd = "$env:USERPROFILE",
+  [switch]$ViaPcBridge,
+  [string]$PcBridgeSerial = "127.0.0.1:18583",
+  [switch]$AllowLan,
+  [switch]$RotateToken,
+  [switch]$SkipFirewall,
+  [switch]$SkipAutostart,
+  [switch]$StartNow
+)
+
+$ErrorActionPreference = "Stop"
+
+Write-Host "== Theta PC Agents Bridge (Windows Setup) ==" -ForegroundColor Cyan
+
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+  throw "Node.js 20+ is required. Install from https://nodejs.org/ and re-run."
+}
+if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+  throw "npm is required alongside Node.js."
+}
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $ScriptDir
+
+Write-Host "[1/5] Installing bridge dependency (ws)..."
+npm install --omit=dev | Out-Host
+
+$ConfigDir = Join-Path $env:USERPROFILE ".theta-pc-agents"
+$ConfigPath = Join-Path $ConfigDir "config.json"
+New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
+
+$ExistingToken = ""
+if ((Test-Path $ConfigPath) -and (-not $RotateToken)) {
+  try {
+    $Existing = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+    $ExistingToken = [string]$Existing.token
+  } catch {
+    $ExistingToken = ""
+  }
+}
+
+if ([string]::IsNullOrWhiteSpace($ExistingToken)) {
+  $Bytes = New-Object byte[] 32
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($Bytes)
+  $Token = ($Bytes | ForEach-Object { $_.ToString("x2") }) -join ""
+} else {
+  $Token = $ExistingToken
+}
+
+$CodexBin = ""
+$AgyBin = ""
+$CodexCmd = Get-Command codex -ErrorAction SilentlyContinue
+if ($CodexCmd) { $CodexBin = $CodexCmd.Source }
+$AgyCmd = Get-Command agy -ErrorAction SilentlyContinue
+if ($AgyCmd) { $AgyBin = $AgyCmd.Source }
+
+$TailscaleIp = ""
+if (Get-Command tailscale -ErrorAction SilentlyContinue) {
+  try {
+    $TailscaleIp = (tailscale ip -4 | Select-Object -First 1).Trim()
+  } catch {
+    $TailscaleIp = ""
+  }
+}
+
+$AdbBin = ""
+$AdbCmd = Get-Command adb -ErrorAction SilentlyContinue
+if ($AdbCmd) {
+  $AdbBin = $AdbCmd.Source
+} elseif ($env:LOCALAPPDATA) {
+  $CandidateAdb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
+  if (Test-Path $CandidateAdb) { $AdbBin = $CandidateAdb }
+}
+
+if ($ViaPcBridge -and [string]::IsNullOrWhiteSpace($AdbBin)) {
+  Write-Warning "adb.exe was not found in PATH or Android SDK platform-tools. Install Android Platform-Tools before using -ViaPcBridge."
+}
+
+$Config = [ordered]@{
+  host = if ($ViaPcBridge) { "127.0.0.1" } else { "0.0.0.0" }
+  port = $Port
+  token = $Token
+  allowLan = [bool]$AllowLan
+  viaPcBridge = [bool]$ViaPcBridge
+  pcBridgeAdbSerial = $PcBridgeSerial
+  codexBin = $CodexBin
+  defaultRoots = @($DefaultCwd)
+  acpProfiles = @(
+    [ordered]@{
+      id = "agy"
+      name = "Antigravity"
+      command = if ($AgyBin) { $AgyBin } else { "agy" }
+      args = @("acp", "--stdio")
+    }
+  )
+}
+
+Write-Host "[2/5] Writing config to $ConfigPath..."
+$Config | ConvertTo-Json -Depth 5 | Set-Content -Path $ConfigPath -Encoding UTF8
+
+if ($ViaPcBridge) {
+  Write-Host "[3/5] PC Bridge mode enabled: bound to 127.0.0.1 only, no firewall rule needed."
+} elseif (-not $SkipFirewall) {
+  Write-Host "[3/5] Configuring Windows Firewall (Tailscale CGNAT 100.64.0.0/10)..."
+  $RuleName = "Theta PC Agents Bridge (TCP $Port)"
+  try {
+    Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Out-Null
+    $RemoteAddr = if ($AllowLan) { @("100.64.0.0/10", "LocalSubnet") } else { @("100.64.0.0/10") }
+    New-NetFirewallRule -DisplayName $RuleName -Direction Inbound -Action Allow -Protocol TCP -LocalPort $Port -RemoteAddress $RemoteAddr | Out-Null
+  } catch {
+    Write-Warning "Could not add firewall rule (run PowerShell as Administrator to apply): $($_.Exception.Message)"
+  }
+} else {
+  Write-Host "[3/5] Skipping firewall rule."
+}
+
+if (-not $SkipAutostart) {
+  Write-Host "[4/5] Registering login startup task ThetaPcAgentsBridge..."
+  try {
+    $NodePath = (Get-Command node).Source
+    $BridgePath = Join-Path $ScriptDir "theta-win-bridge.mjs"
+    $Action = New-ScheduledTaskAction -Execute $NodePath -Argument "`"$BridgePath`" --config `"$ConfigPath`"" -WorkingDirectory $ScriptDir
+    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName "ThetaPcAgentsBridge" -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null
+  } catch {
+    Write-Warning "Could not register Scheduled Task: $($_.Exception.Message)"
+  }
+} else {
+  Write-Host "[4/5] Skipping startup task."
+}
+
+$ConnectHost = if ($ViaPcBridge) { "127.0.0.1" } elseif ($TailscaleIp) { $TailscaleIp } else { "<YOUR_TAILSCALE_IP>" }
+$ConnectUrl = "http://${ConnectHost}:$Port"
+$PairPayload = [ordered]@{
+  name = $env:COMPUTERNAME
+  url = $ConnectUrl
+  token = $Token
+  defaultCwd = $DefaultCwd
+} | ConvertTo-Json -Compress
+$PairBytes = [System.Text.Encoding]::UTF8.GetBytes($PairPayload)
+$PairB64 = [Convert]::ToBase64String($PairBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+$PairUri = "theta-pc://pair?v=1&data=$PairB64"
+
+Write-Host "[5/5] Summary:" -ForegroundColor Green
+Write-Host "  Mode            : $(if ($ViaPcBridge) { "PC Bridge TLS tunnel (adb reverse on $PcBridgeSerial)" } else { "Direct (Tailscale/Loopback)" })"
+Write-Host "  Codex CLI       : $(if ($CodexBin) { $CodexBin } else { 'NOT FOUND' })"
+Write-Host "  Antigravity CLI : $(if ($AgyBin) { $AgyBin } else { 'NOT FOUND' })"
+if ($ViaPcBridge) {
+  Write-Host "  ADB CLI         : $(if ($AdbBin) { $AdbBin } else { 'NOT FOUND' })"
+} else {
+  Write-Host "  Tailscale IPv4  : $(if ($TailscaleIp) { $TailscaleIp } else { 'NOT DETECTED' })"
+}
+Write-Host "  Bridge URL      : $ConnectUrl"
+Write-Host ""
+Write-Host "Copy this pairing link into Theta -> Settings -> PC Agents:" -ForegroundColor Yellow
+Write-Host $PairUri
+Write-Host ""
+Write-Host "Manual start command:"
+Write-Host "  node `"$ScriptDir\theta-win-bridge.mjs`" --config `"$ConfigPath`""
+
+if ($StartNow) {
+  Write-Host "Starting bridge in foreground (Ctrl+C to stop)..." -ForegroundColor Cyan
+  node (Join-Path $ScriptDir "theta-win-bridge.mjs") --config $ConfigPath
+}

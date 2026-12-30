@@ -1,0 +1,80 @@
+# Windows 桥接端使用说明 (`theta-win-bridge.mjs`)
+
+零 npm 冗余依赖（仅使用 `ws ^8.18.0`），在 Windows 本机托管 `codex app-server --stdio` 与 `agy acp --stdio`（或自定义 ACP 引擎），为手机端 Theta 提供稳定、断线不中断任务的 JSON-RPC 2.0 通道。
+
+## 1. 一键安装与启动
+
+解压后进入包含 `windows\` 的目录，在 PowerShell 执行：
+
+- **借道 PC Bridge 隧道（推荐，零防火墙开端口）**：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\windows\install-windows.ps1 -ViaPcBridge -StartNow
+  ```
+  如果 PC Bridge 的本地 ADB 端口不是默认 `18583`，追加 `-PcBridgeSerial 127.0.0.1:<端口>`。
+
+- **Tailscale 直连（不依赖 ADB）**：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\windows\install-windows.ps1 -StartNow
+  ```
+
+- **常用可选参数**：
+  - `-Port 4590`：修改监听端口
+  - `-DefaultCwd "D:\Projects"`：设置默认项目根目录
+  - `-AllowLan`：在 Tailscale 之外额外允许局域网私网访问（`-ViaPcBridge` 模式下无效，始终仅绑定 `127.0.0.1`）
+  - `-RotateToken`：重新生成随机 Bearer Token
+  - `-SkipFirewall` / `-SkipAutostart`：跳过防火墙规则或开机自启计划任务
+
+## 2. 配置文件说明 (`%USERPROFILE%\.theta-pc-agents\config.json`)
+
+```json
+{
+  "host": "127.0.0.1",
+  "port": 4590,
+  "token": "<64-hex-token>",
+  "allowLan": false,
+  "viaPcBridge": true,
+  "pcBridgeAdbSerial": "127.0.0.1:18583",
+  "codexBin": "",
+  "defaultRoots": ["D:\\Projects"],
+  "acpProfiles": [
+    {
+      "id": "agy",
+      "name": "Antigravity",
+      "command": "agy",
+      "args": ["acp", "--stdio"]
+    }
+  ]
+}
+```
+
+### 扩展自定义 ACP Agent
+
+在 `acpProfiles` 数组中追加其他支持 ACP stdio 的命令即可（例如 Claude Code / OpenCode / Gemini CLI 适配器），并在 Theta 主机设置页的「ACP Profile ID」里加上对应 `id`（逗号分隔）：
+
+```json
+{
+  "id": "custom",
+  "name": "My ACP Agent",
+  "command": "my-agent",
+  "args": ["acp", "--stdio"]
+}
+```
+
+## 3. 命令行直接启动
+
+```powershell
+node .\windows\theta-win-bridge.mjs --config "$env:USERPROFILE\.theta-pc-agents\config.json"
+# 或临时覆盖参数：
+node .\windows\theta-win-bridge.mjs --via-pcbridge --pcbridge-serial 127.0.0.1:18583 --port 4590 --token <TOKEN>
+```
+
+## 4. 常见问题排查
+
+1. **`-ViaPcBridge` 提示 `adb binary not found`**：安装 Android SDK Platform-Tools 并确保 `adb.exe` 在 `PATH` 或 `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`。
+2. **手机连 `http://127.0.0.1:4590` 超时**：
+   - 在电脑执行 `adb -s 127.0.0.1:18583 get-state`，确认返回 `device`（PC Bridge 已连上）；
+   - 执行 `adb -s 127.0.0.1:18583 reverse --list`，确认包含 `tcp:4590 tcp:4590`；
+   - 在 Theta 设置页点击 **测试诊断** 查看 `PC Bridge 隧道` 状态与报错信息。
+3. **提示 `Codex 未安装` 或 `Antigravity 未安装`**：确认 `codex --version` 和 `agy --version` 在新的 PowerShell 中可用，或在 `config.json` 中填写完整绝对路径。
+4. **Tailscale 直连不通**：确认电脑与手机都已登录同一 Tailscale 账号且允许互访；如果系统防火墙拦截，请用管理员权限重新运行 `install-windows.ps1`。
+5. **查看或卸载开机自启**：计划任务名为 `ThetaPcAgentsBridge`，可在「任务计划程序」中管理，或执行 `Unregister-ScheduledTask -TaskName ThetaPcAgentsBridge -Confirm:$false` 删除。
