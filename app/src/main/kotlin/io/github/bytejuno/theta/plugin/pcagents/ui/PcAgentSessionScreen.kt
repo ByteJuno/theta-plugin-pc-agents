@@ -2,22 +2,46 @@ package io.github.bytejuno.theta.plugin.pcagents.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,9 +50,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.bytejuno.theta.plugin.pcagents.AgentEngineKind
 import io.github.bytejuno.theta.plugin.pcagents.ApprovalKind
 import io.github.bytejuno.theta.plugin.pcagents.DEFAULT_DESKTOP_AGY_URL
@@ -39,8 +70,10 @@ import io.github.bytejuno.theta.plugin.pcagents.PendingApproval
 import io.github.bytejuno.theta.plugin.pcagents.RemoteDirListing
 import io.github.bytejuno.theta.plugin.pcagents.RemoteItemKind
 import io.github.bytejuno.theta.plugin.pcagents.RemoteMessageItem
+import io.github.bytejuno.theta.plugin.pcagents.RemoteSessionDetailState
 import io.github.bytejuno.theta.plugin.pcagents.RemoteSessionKey
 import io.github.bytejuno.thetacore.sdk.PluginContext
+import io.github.bytejuno.thetacore.sdk.ui.ThetaBottomSheet
 import io.github.bytejuno.thetacore.sdk.ui.ThetaCard
 import io.github.bytejuno.thetacore.sdk.ui.ThetaCircularProgress
 import io.github.bytejuno.thetacore.sdk.ui.ThetaDivider
@@ -48,6 +81,7 @@ import io.github.bytejuno.thetacore.sdk.ui.ThetaEmptyStateCard
 import io.github.bytejuno.thetacore.sdk.ui.ThetaFilterChip
 import io.github.bytejuno.thetacore.sdk.ui.ThetaLinkRow
 import io.github.bytejuno.thetacore.sdk.ui.ThetaPrimaryButton
+import io.github.bytejuno.thetacore.sdk.ui.ThetaRadioRow
 import io.github.bytejuno.thetacore.sdk.ui.ThetaSecondaryButton
 import io.github.bytejuno.thetacore.sdk.ui.ThetaSectionTitle
 import io.github.bytejuno.thetacore.sdk.ui.ThetaSegmentedTabs
@@ -59,8 +93,16 @@ import io.github.bytejuno.thetacore.sdk.ui.ThetaTextRole
 import io.github.bytejuno.thetacore.sdk.ui.ThetaTonalButton
 import io.github.bytejuno.thetacore.sdk.ui.ThetaUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private enum class SessionOverlay {
+    BROWSER,
+    DESKTOP,
+    NEW_SESSION,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PcAgentSessionScreen(
     ctx: PluginContext,
@@ -68,15 +110,55 @@ fun PcAgentSessionScreen(
     initialKey: RemoteSessionKey,
     onBack: () -> Unit,
     skipInitialOpen: Boolean = false,
+    onOpenBrowser: (() -> Unit)? = null,
 ) {
+    var overlay by remember { mutableStateOf<SessionOverlay?>(null) }
     val state by controller.activeSession.collectAsState()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var activeKey by remember(initialKey) { mutableStateOf(initialKey) }
     var draft by remember(activeKey) { mutableStateOf("") }
-    var showModels by remember { mutableStateOf(false) }
-    var showDiff by remember { mutableStateOf(false) }
+    var showModelSheet by remember { mutableStateOf(false) }
+    var showDiffSheet by remember { mutableStateOf(false) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var dismissedError by remember(activeKey) { mutableStateOf<String?>(null) }
     var actionFeedback by remember { mutableStateOf<String?>(null) }
+
+    when (overlay) {
+        SessionOverlay.BROWSER -> {
+            PcSessionsBrowserScreen(
+                ctx = ctx,
+                controller = controller,
+                onBack = { overlay = null },
+            )
+            return
+        }
+        SessionOverlay.DESKTOP -> {
+            DesktopRemoteLaunchScreen(
+                ctx = ctx,
+                controller = controller,
+                isAntigravity = activeKey.engine != AgentEngineKind.CODEX,
+                onBack = { overlay = null },
+            )
+            return
+        }
+        SessionOverlay.NEW_SESSION -> {
+            NewPcSessionScreen(
+                ctx = ctx,
+                controller = controller,
+                onBack = { overlay = null },
+            )
+            return
+        }
+        null -> Unit
+    }
+
+    LaunchedEffect(actionFeedback) {
+        if (actionFeedback != null) {
+            delay(2_400L)
+            actionFeedback = null
+        }
+    }
 
     LaunchedEffect(activeKey, skipInitialOpen) {
         if (!skipInitialOpen) {
@@ -85,328 +167,831 @@ fun PcAgentSessionScreen(
     }
 
     val current = state?.takeIf { it.key == activeKey }
-    LaunchedEffect(current?.items?.size, current?.pendingApprovals?.size) {
-        val count = (current?.items?.size ?: 0) + (current?.pendingApprovals?.size ?: 0)
-        if (count > 0) {
-            listState.animateScrollToItem(count - 1)
+    val itemCount = (current?.items?.size ?: 0) + (current?.pendingApprovals?.size ?: 0)
+    val isNearBottom by remember {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            layout.totalItemsCount <= 1 || lastVisible >= layout.totalItemsCount - 2
+        }
+    }
+    var initialScrolled by remember(activeKey) { mutableStateOf(false) }
+
+    LaunchedEffect(itemCount, current?.isRunning) {
+        if (itemCount > 0) {
+            if (!initialScrolled) {
+                listState.scrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
+                initialScrolled = true
+            } else if (isNearBottom) {
+                listState.animateScrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
+            }
         }
     }
 
     val tokens = ThetaUi.tokens
+    val engineName = if (activeKey.engine == AgentEngineKind.CODEX) "Codex" else "Antigravity"
+    val folderName = current?.cwd?.substringAfterLast('\\')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(tokens.canvas)
             .imePadding(),
     ) {
-        // Header bar
-        ThetaCard(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        SessionTopBar(
+            title = current?.title?.ifBlank { "$engineName 会话" } ?: "连接中…",
+            engineLabel = if (activeKey.engine == AgentEngineKind.CODEX) "Codex" else activeKey.profileId.uppercase(),
+            modelLabel = current?.activeModelId?.takeIf { it.isNotBlank() }?.let { shortenModelName(it) },
+            folderName = folderName,
+            hasModels = current?.availableModels?.isNotEmpty() == true,
+            current = current,
+            onBack = onBack,
+            onModelClick = { if (current?.availableModels?.isNotEmpty() == true) showModelSheet = true },
+            onMoreClick = { showMoreSheet = true },
+        )
+
+        // Thin hairline under top bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.5.dp)
+                .background(tokens.outlineVariant.copy(alpha = 0.28f)),
+        )
+
+        // Contextual banners
+        val activeError = current?.lastError?.takeIf { it.isNotBlank() && it != dismissedError }
+        if (activeError != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(tokens.errorContainer)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ThetaText(
+                    text = activeError,
+                    modifier = Modifier.weight(1f),
+                    role = ThetaTextRole.BODY_SMALL,
+                    color = tokens.onErrorContainer,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable { dismissedError = activeError },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    ThetaTonalButton(onClick = onBack) {
-                        ThetaText("返回", role = ThetaTextRole.LABEL_MEDIUM)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        ThetaText(
-                            text = current?.title?.ifBlank { "PC 会话" } ?: "连接中…",
-                            role = ThetaTextRole.TITLE_SMALL,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        val engineLabel = if (activeKey.engine == AgentEngineKind.CODEX) "Codex" else activeKey.profileId.uppercase()
-                        ThetaText(
-                            text = listOfNotNull(
-                                current?.hostName?.takeIf { it.isNotBlank() },
-                                engineLabel,
-                                current?.cwd?.substringAfterLast('\\')?.substringAfterLast('/')?.takeIf { it.isNotBlank() },
-                            ).joinToString(" · "),
-                            role = ThetaTextRole.LABEL_SMALL,
-                            color = tokens.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    ThetaStatusBadge(
-                        label = when {
-                            current?.pendingApprovals?.isNotEmpty() == true -> "待审批"
-                            current?.desktopReadOnly == true -> "只读追踪"
-                            current?.isRunning == true -> "运行中"
-                            current?.loading == true -> "加载中"
-                            else -> "空闲"
-                        },
-                        positive = current?.isRunning == true || (current?.desktopReadOnly == false && current.lastError == null),
-                    )
+                    CloseIcon(tint = tokens.onErrorContainer, size = 14.dp)
                 }
+            }
+        }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        if (current?.desktopReadOnly == true) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(tokens.surfaceContainer)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ThetaText(
+                    text = "桌面端占用写锁，只读实时追踪中",
+                    modifier = Modifier.weight(1f),
+                    role = ThetaTextRole.BODY_SMALL,
+                    color = tokens.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                ThetaText(
+                    text = "桌面视图",
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { overlay = SessionOverlay.DESKTOP }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    role = ThetaTextRole.LABEL_MEDIUM,
+                    color = tokens.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        // Reading stream area
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (current?.loading == true && current.items.isEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    if (current != null && current.availableModels.isNotEmpty()) {
-                        ThetaFilterChip(
-                            selected = showModels,
-                            onClick = { showModels = !showModels },
-                            label = current.activeModelId.ifBlank { "选择模型" },
-                            maxLabelWidth = 160.dp,
-                        )
-                    }
-                    if (current != null && current.diffText.isNotBlank()) {
-                        ThetaFilterChip(
-                            selected = showDiff,
-                            onClick = { showDiff = !showDiff },
-                            label = "查看 Diff",
-                        )
-                    }
-                    ThetaFilterChip(
-                        selected = false,
-                        onClick = { scope.launch { controller.openSession(activeKey) } },
-                        label = "刷新",
-                    )
-                    if (current?.desktopReadOnly == true) {
-                        ThetaFilterChip(
-                            selected = false,
-                            onClick = {
-                                val host = controller.getHostConfig(activeKey.hostId)
-                                val url = if (activeKey.engine == AgentEngineKind.CODEX) {
-                                    host?.desktopCodexUrl ?: DEFAULT_DESKTOP_CODEX_URL
-                                } else {
-                                    host?.desktopAgyUrl ?: DEFAULT_DESKTOP_AGY_URL
-                                }
-                                openDesktopView(ctx, scope, url, "打开官方桌面实时视图")
-                            },
-                            label = "桌面视图",
-                        )
-                    }
+                    ThetaCircularProgress(size = 24.dp)
+                    Spacer(Modifier.height(10.dp))
+                    ThetaText("正在同步会话历史…", role = ThetaTextRole.BODY_SMALL, color = tokens.onSurfaceVariant)
                 }
-
-                if (showModels && current != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        current.availableModels.take(12).forEach { m ->
-                            ThetaFilterChip(
-                                selected = m.id == current.activeModelId,
-                                onClick = {
-                                    showModels = false
-                                    scope.launch {
-                                        controller.selectModel(activeKey, m.id)
-                                            .onSuccess { actionFeedback = "已切换模型：${m.name}" }
-                                            .onFailure { actionFeedback = it.message }
-                                    }
+            } else if (current == null || (current.items.isEmpty() && current.pendingApprovals.isEmpty() && !current.isRunning)) {
+                SessionEmptyWelcome(
+                    engineName = engineName,
+                    folderName = folderName ?: current?.cwd.orEmpty(),
+                    readOnly = current?.desktopReadOnly == true,
+                    onQuickPrompt = { prompt -> draft = prompt },
+                )
+            } else {
+                val items = current.items
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
+                        val prevKind = if (idx > 0) items[idx - 1].kind else null
+                        val topGap = timelineTopGap(prevKind, item.kind)
+                        if (topGap > 0.dp) Spacer(Modifier.height(topGap))
+                        when (item.kind) {
+                            RemoteItemKind.USER -> UserMessageBubble(item)
+                            RemoteItemKind.ASSISTANT -> AssistantMessageBlock(
+                                item = item,
+                                onCopyCode = { code ->
+                                    copyToClipboard(ctx, code, "Code")
+                                    actionFeedback = "已复制代码"
                                 },
-                                label = m.name,
+                            )
+                            RemoteItemKind.STATUS -> StatusNoticeLine(item.text)
+                            else -> ProcessStepPill(
+                                item = item,
+                                onCopy = { text ->
+                                    copyToClipboard(ctx, text, item.title.ifBlank { "Output" })
+                                    actionFeedback = "已复制输出"
+                                },
                             )
                         }
                     }
-                }
 
-                if (showDiff && current != null && current.diffText.isNotBlank()) {
-                    ThetaCard(Modifier.fillMaxWidth()) {
-                        ThetaText(
-                            text = current.diffText.take(4000),
-                            modifier = Modifier.padding(10.dp),
-                            role = ThetaTextRole.BODY_SMALL,
-                        )
-                    }
-                }
-
-                val banner = current?.lastError ?: current?.statusNotice ?: actionFeedback
-                if (!banner.isNullOrBlank()) {
-                    ThetaText(
-                        text = banner,
-                        role = ThetaTextRole.BODY_SMALL,
-                        color = if (current?.lastError != null) tokens.error else tokens.primary,
-                    )
-                }
-            }
-        }
-
-        // Messages & approvals stream
-        if (current?.loading == true && current.items.isEmpty()) {
-            Column(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                ThetaCircularProgress()
-                Spacer(Modifier.height(8.dp))
-                ThetaText("正在同步会话历史…", role = ThetaTextRole.BODY_SMALL, color = tokens.onSurfaceVariant)
-            }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (current == null || (current.items.isEmpty() && current.pendingApprovals.isEmpty())) {
-                    item {
-                        ThetaEmptyStateCard(
-                            title = "暂无消息",
-                            message = "在下方输入指令，直接驱动 Windows 上的 ${if (activeKey.engine == AgentEngineKind.CODEX) "Codex" else "Antigravity"} 执行任务。",
-                        )
-                    }
-                } else {
-                    items(current.items, key = { it.id }) { item ->
-                        RemoteMessageCard(item)
-                    }
-                    items(current.pendingApprovals, key = { "appr-${it.requestIdKey}" }) { approval ->
-                        PendingApprovalCard(
-                            approval = approval,
-                            onRespond = { optId, answers ->
-                                scope.launch {
-                                    controller.respondApproval(activeKey, approval.requestIdKey, optId, answers)
-                                        .onFailure { actionFeedback = "审批发送失败：${it.message}" }
-                                }
-                            },
-                        )
-                    }
-                }
-                item { Spacer(Modifier.height(8.dp)) }
-            }
-        }
-
-        // Composer bar
-        ThetaCard(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Column(
-                modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (current?.desktopReadOnly == true) {
-                    ThetaText(
-                        text = current.desktopLockReason.ifBlank { "桌面端正在运行此会话，当前为只读追踪；跑完后自动解锁续聊。" },
-                        role = ThetaTextRole.BODY_SMALL,
-                        color = tokens.onSurfaceVariant,
-                    )
-                }
-                ThetaTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = current?.desktopReadOnly != true,
-                    placeholder = {
-                        ThetaText(
-                            if (current?.isRunning == true && activeKey.engine == AgentEngineKind.CODEX) {
-                                "运行中发消息将插话纠偏 (turn/steer)…"
-                            } else "输入指令发送到 Windows…",
-                        )
-                    },
-                    minLines = 1,
-                    maxLines = 4,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (current?.isRunning == true) {
-                        ThetaTonalButton(
-                            onClick = {
-                                scope.launch {
-                                    controller.interruptSession(activeKey)
-                                        .onFailure { actionFeedback = "中断失败：${it.message}" }
-                                }
-                            },
-                        ) {
-                            ThetaText("停止", color = tokens.error)
+                    if (current.pendingApprovals.isNotEmpty()) {
+                        itemsIndexed(current.pendingApprovals, key = { _, it -> "appr-${it.requestIdKey}" }) { _, approval ->
+                            Spacer(Modifier.height(14.dp))
+                            PendingApprovalCard(
+                                approval = approval,
+                                onRespond = { optId, answers ->
+                                    scope.launch {
+                                        controller.respondApproval(activeKey, approval.requestIdKey, optId, answers)
+                                            .onFailure { actionFeedback = "审批发送失败：${it.message}" }
+                                    }
+                                },
+                            )
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    ThetaPrimaryButton(
-                        onClick = {
-                            val text = draft
-                            draft = ""
+
+                    if (current.isRunning) {
+                        item(key = "__running_indicator__") {
+                            Row(
+                                modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ThetaCircularProgress(size = 14.dp, strokeWidth = 1.8.dp)
+                                ThetaText(
+                                    text = "$engineName 正在思考与执行…",
+                                    role = ThetaTextRole.BODY_SMALL,
+                                    color = tokens.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "__bottom_pad__") { Spacer(Modifier.height(12.dp)) }
+                }
+            }
+
+            // Toast feedback pill
+            val toast = actionFeedback ?: current?.statusNotice?.takeIf { current.desktopReadOnly.not() && it.isNotBlank() }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !toast.isNullOrBlank(),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(tokens.surfaceContainerHigh)
+                        .border(0.5.dp, tokens.outlineVariant.copy(alpha = 0.35f), CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    ThetaText(toast.orEmpty(), role = ThetaTextRole.LABEL_SMALL, color = tokens.onSurface)
+                }
+            }
+
+            // Scroll-to-bottom FAB
+            androidx.compose.animation.AnimatedVisibility(
+                visible = itemCount > 2 && !isNearBottom,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 10.dp),
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(tokens.composerContainer)
+                        .border(0.6.dp, tokens.outlineVariant.copy(alpha = 0.45f), CircleShape)
+                        .clickable {
                             scope.launch {
-                                controller.sendMessage(activeKey, text, preferSteer = true)
-                                    .onFailure { err ->
-                                        draft = text
-                                        actionFeedback = err.message ?: "发送失败"
-                                    }
+                                val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                listState.animateScrollToItem(target)
                             }
                         },
-                        enabled = draft.isNotBlank() && current?.sending != true && current?.desktopReadOnly != true,
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ArrowDownIcon(tint = tokens.onSurface, size = 16.dp)
+                }
+            }
+        }
+
+        // Floating pill composer dock
+        FloatingComposerDock(
+            draft = draft,
+            onDraftChange = { draft = it },
+            isCodex = activeKey.engine == AgentEngineKind.CODEX,
+            isRunning = current?.isRunning == true,
+            sending = current?.sending == true,
+            readOnly = current?.desktopReadOnly == true,
+            onSend = {
+                val text = draft
+                draft = ""
+                scope.launch {
+                    controller.sendMessage(activeKey, text, preferSteer = true)
+                        .onFailure { err ->
+                            draft = text
+                            actionFeedback = err.message ?: "发送失败"
+                        }
+                }
+            },
+            onStop = {
+                scope.launch {
+                    controller.interruptSession(activeKey)
+                        .onFailure { actionFeedback = "中断失败：${it.message}" }
+                }
+            },
+        )
+    }
+
+    // Model & Effort Sheet
+    if (showModelSheet && current != null) {
+        ThetaBottomSheet(onDismissRequest = { showModelSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ThetaText(
+                    text = "选择模型",
+                    role = ThetaTextRole.TITLE_MEDIUM,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+                val selectedModel = current.availableModels.firstOrNull { it.id == current.activeModelId }
+                if (activeKey.engine == AgentEngineKind.CODEX && selectedModel != null && selectedModel.supportedEfforts.isNotEmpty()) {
+                    ThetaText(
+                        text = "推理强度",
+                        role = ThetaTextRole.LABEL_MEDIUM,
+                        color = tokens.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                    FlowRow(
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (current?.sending == true) ThetaCircularProgress(size = 16.dp)
-                        else ThetaText(
-                            if (current?.isRunning == true && activeKey.engine == AgentEngineKind.CODEX) "插话" else "发送",
-                            fontWeight = FontWeight.Medium,
-                        )
+                        selectedModel.supportedEfforts.forEach { eff ->
+                            ThetaFilterChip(
+                                selected = eff == current.activeEffort,
+                                onClick = {
+                                    scope.launch {
+                                        controller.selectModel(activeKey, selectedModel.id, eff)
+                                            .onSuccess { actionFeedback = "推理强度：$eff" }
+                                            .onFailure { actionFeedback = it.message }
+                                    }
+                                },
+                                label = eff,
+                            )
+                        }
+                    }
+                    ThetaDivider()
+                }
+                current.availableModels.forEach { m ->
+                    ThetaRadioRow(
+                        label = m.name,
+                        subtitle = m.description.takeIf { it.isNotBlank() },
+                        selected = m.id == current.activeModelId,
+                        onClick = {
+                            showModelSheet = false
+                            val nextEffort = m.supportedEfforts.firstOrNull { it == current.activeEffort }
+                                ?: m.supportedEfforts.firstOrNull()
+                            scope.launch {
+                                controller.selectModel(activeKey, m.id, nextEffort)
+                                    .onSuccess { actionFeedback = "已切换模型：${m.name}" }
+                                    .onFailure { actionFeedback = it.message }
+                            }
+                        },
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    // Diff Sheet
+    if (showDiffSheet && current != null) {
+        ThetaBottomSheet(onDismissRequest = { showDiffSheet = false }, skipPartiallyExpanded = true) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    ThetaText("本回合改动 Diff", role = ThetaTextRole.TITLE_MEDIUM, fontWeight = FontWeight.SemiBold)
+                    ThetaTonalButton(onClick = {
+                        copyToClipboard(ctx, current.diffText, "Diff")
+                        actionFeedback = "已复制 Diff"
+                    }) {
+                        ThetaText("复制", role = ThetaTextRole.LABEL_MEDIUM)
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(tokens.surfaceContainer)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    UnifiedDiffView(diffText = current.diffText)
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    // More Actions Sheet
+    if (showMoreSheet) {
+        ThetaBottomSheet(onDismissRequest = { showMoreSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                ThetaText(
+                    text = "会话操作",
+                    role = ThetaTextRole.TITLE_MEDIUM,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+                if (current?.availableModels?.isNotEmpty() == true) {
+                    ThetaLinkRow(
+                        title = "切换模型与推理强度",
+                        summary = current.activeModelId.ifBlank { "默认模型" },
+                        onClick = {
+                            showMoreSheet = false
+                            showModelSheet = true
+                        },
+                    )
+                    ThetaDivider()
+                }
+                if (current?.diffText?.isNotBlank() == true) {
+                    ThetaLinkRow(
+                        title = "查看本回合 Diff",
+                        summary = "以红绿高亮查看代码变更",
+                        onClick = {
+                            showMoreSheet = false
+                            showDiffSheet = true
+                        },
+                    )
+                    ThetaDivider()
+                }
+                ThetaLinkRow(
+                    title = "全部会话",
+                    summary = "搜索与筛选 Codex / Antigravity 历史会话",
+                    onClick = {
+                        showMoreSheet = false
+                        if (onOpenBrowser != null) onOpenBrowser()
+                        else overlay = SessionOverlay.BROWSER
+                    },
+                )
+                ThetaDivider()
+                ThetaLinkRow(
+                    title = "刷新同步",
+                    summary = "重新拉取最新消息与状态",
+                    onClick = {
+                        showMoreSheet = false
+                        scope.launch {
+                            controller.openSession(activeKey)
+                            actionFeedback = "已同步"
+                        }
+                    },
+                )
+                ThetaDivider()
+                ThetaLinkRow(
+                    title = "桌面实时视图",
+                    summary = "通过官方 Remote Control 接管桌面端窗口",
+                    onClick = {
+                        showMoreSheet = false
+                        overlay = SessionOverlay.DESKTOP
+                    },
+                )
+                ThetaDivider()
+                ThetaLinkRow(
+                    title = "新建电脑会话",
+                    summary = "选择 Windows 项目目录启动新任务",
+                    onClick = {
+                        showMoreSheet = false
+                        overlay = SessionOverlay.NEW_SESSION
+                    },
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+private fun timelineTopGap(prev: RemoteItemKind?, current: RemoteItemKind): Dp = when {
+    prev == null -> 0.dp
+    current == RemoteItemKind.USER && prev != RemoteItemKind.USER -> 20.dp
+    prev == RemoteItemKind.USER && current == RemoteItemKind.ASSISTANT -> 12.dp
+    prev.isProcess() && current.isProcess() -> 6.dp
+    else -> 10.dp
+}
+
+private fun RemoteItemKind.isProcess(): Boolean =
+    this != RemoteItemKind.USER && this != RemoteItemKind.ASSISTANT
+
+private fun shortenModelName(id: String): String =
+    id.removePrefix("models/").take(26)
+
+@Composable
+private fun SessionTopBar(
+    title: String,
+    engineLabel: String,
+    modelLabel: String?,
+    folderName: String?,
+    hasModels: Boolean,
+    current: RemoteSessionDetailState?,
+    onBack: () -> Unit,
+    onModelClick: () -> Unit,
+    onMoreClick: () -> Unit,
+) {
+    val tokens = ThetaUi.tokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(tokens.canvas)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            BackChevronIcon(tint = tokens.onSurface, size = 20.dp)
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(enabled = hasModels, onClick = onModelClick)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            ThetaText(
+                text = title,
+                role = ThetaTextRole.TITLE_SMALL,
+                color = tokens.onSurface,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val meta = buildList {
+                    add(engineLabel)
+                    if (!modelLabel.isNullOrBlank()) add(modelLabel)
+                    if (!folderName.isNullOrBlank()) add(folderName)
+                }.joinToString(" · ")
+                ThetaText(
+                    text = meta,
+                    role = ThetaTextRole.LABEL_SMALL,
+                    color = tokens.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (hasModels) {
+                    ChevronDownIcon(tint = tokens.onSurfaceVariant, size = 11.dp)
+                }
+            }
+        }
+
+        // Compact status badge only for non-idle states
+        when {
+            current?.pendingApprovals?.isNotEmpty() == true -> {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(tokens.errorContainer)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    ThetaText("待审批", role = ThetaTextRole.LABEL_SMALL, color = tokens.onErrorContainer, fontWeight = FontWeight.Medium)
+                }
+            }
+            current?.desktopReadOnly == true -> {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(tokens.surfaceContainerHigh)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    ThetaText("只读", role = ThetaTextRole.LABEL_SMALL, color = tokens.onSurfaceVariant)
+                }
+            }
+            current?.isRunning == true -> {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(tokens.primaryContainer.copy(alpha = 0.72f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(tokens.primary))
+                    ThetaText("运行中", role = ThetaTextRole.LABEL_SMALL, color = tokens.onPrimaryContainer, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onMoreClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            MoreDotsIcon(tint = tokens.onSurface, size = 20.dp)
+        }
+    }
+}
+
+@Composable
+private fun UserMessageBubble(item: RemoteMessageItem) {
+    val tokens = ThetaUi.tokens
+    val containerColor = if (tokens.isHyper) tokens.surfaceContainerHigh else tokens.userBubbleContainer
+    val textColor = if (tokens.isHyper) tokens.onSurface else tokens.onUserBubble
+    val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 310.dp)
+                .clip(shape)
+                .background(containerColor)
+                .padding(horizontal = 15.dp, vertical = 10.dp),
+        ) {
+            SelectionContainer {
+                BasicText(
+                    text = item.text,
+                    style = TextStyle(
+                        color = textColor,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun RemoteMessageCard(item: RemoteMessageItem) {
+private fun AssistantMessageBlock(
+    item: RemoteMessageItem,
+    onCopyCode: (String) -> Unit,
+) {
+    if (item.text.isBlank()) return
+    RemoteMarkdownText(
+        text = item.text,
+        modifier = Modifier.fillMaxWidth(),
+        onCopyCode = onCopyCode,
+    )
+}
+
+@Composable
+private fun StatusNoticeLine(text: String) {
     val tokens = ThetaUi.tokens
-    var expanded by remember(item.id) { mutableStateOf(item.kind == RemoteItemKind.USER || item.kind == RemoteItemKind.ASSISTANT) }
-    ThetaCard(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        ThetaText(
+            text = text,
+            role = ThetaTextRole.LABEL_SMALL,
+            color = tokens.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ProcessStepPill(
+    item: RemoteMessageItem,
+    onCopy: (String) -> Unit,
+) {
+    val tokens = ThetaUi.tokens
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    val failed = (item.exitCode != null && item.exitCode != 0) ||
+        item.status.equals("failed", ignoreCase = true) ||
+        item.status.equals("error", ignoreCase = true)
+    val running = item.status.equals("in_progress", ignoreCase = true) ||
+        item.status.equals("inProgress", ignoreCase = true) ||
+        item.status.equals("running", ignoreCase = true) ||
+        item.status.equals("pending", ignoreCase = true)
+
+    val containerColor = if (failed) tokens.errorContainer.copy(alpha = 0.7f) else tokens.surfaceContainer
+    val contentColor = if (failed) tokens.onErrorContainer else tokens.onSurfaceVariant
+    val borderColor = (if (failed) tokens.error else tokens.outlineVariant).copy(alpha = 0.35f)
+    val shape = RoundedCornerShape(14.dp)
+    val arrowRot by animateFloatAsState(if (expanded) 90f else 0f, label = "pill_chevron")
+
+    val hasExpandable = item.text.isNotBlank() || item.detail.isNotBlank()
+    val label = when (item.kind) {
+        RemoteItemKind.REASONING -> item.title.ifBlank { "思考过程" }
+        RemoteItemKind.COMMAND -> item.title.ifBlank { "命令执行" }
+        RemoteItemKind.TOOL -> item.title.ifBlank { "工具调用" }
+        RemoteItemKind.FILE_CHANGE -> item.title.ifBlank { "文件变更" }
+        RemoteItemKind.PLAN -> item.title.ifBlank { "执行计划" }
+        else -> item.title
+    }
+    val statusChip = when {
+        item.exitCode != null && item.exitCode != 0 -> "exit ${item.exitCode}"
+        failed -> "失败"
+        running -> "进行中"
+        item.kind == RemoteItemKind.COMMAND && item.exitCode == 0 -> "完成"
+        else -> ""
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(containerColor)
+            .border(0.5.dp, borderColor, shape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 40.dp)
+                .clickable(enabled = hasExpandable) { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val header = when (item.kind) {
-                RemoteItemKind.USER -> "你"
-                RemoteItemKind.ASSISTANT -> "助手"
-                RemoteItemKind.REASONING -> item.title.ifBlank { "思考过程" }
-                RemoteItemKind.COMMAND -> "命令 · ${item.title}"
-                RemoteItemKind.TOOL -> "工具 · ${item.title}"
-                RemoteItemKind.FILE_CHANGE -> item.title.ifBlank { "文件变更" }
-                RemoteItemKind.PLAN -> item.title.ifBlank { "执行计划" }
-                RemoteItemKind.STATUS -> "状态"
+            when {
+                running -> ThetaCircularProgress(size = 13.dp, strokeWidth = 1.6.dp)
+                item.kind == RemoteItemKind.REASONING -> SparkleIcon(tint = contentColor, size = 14.dp)
+                item.kind == RemoteItemKind.COMMAND -> TerminalIcon(tint = contentColor, size = 14.dp)
+                item.kind == RemoteItemKind.FILE_CHANGE -> DiffIcon(tint = contentColor, size = 14.dp)
+                else -> ToolIcon(tint = contentColor, size = 14.dp)
             }
-            val headerColor = when (item.kind) {
-                RemoteItemKind.USER -> tokens.primary
-                RemoteItemKind.ASSISTANT -> tokens.onSurface
-                else -> tokens.onSurfaceVariant
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            ThetaText(
+                text = label,
+                modifier = Modifier.weight(1f),
+                role = ThetaTextRole.LABEL_MEDIUM,
+                color = if (failed) contentColor else tokens.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (statusChip.isNotBlank()) {
                 ThetaText(
-                    text = header,
-                    role = ThetaTextRole.LABEL_MEDIUM,
-                    color = headerColor,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = statusChip,
+                    role = ThetaTextRole.LABEL_SMALL,
+                    color = if (failed) tokens.error else tokens.onSurfaceVariant,
                 )
-                if (item.kind != RemoteItemKind.USER && item.kind != RemoteItemKind.ASSISTANT) {
-                    ThetaTonalButton(onClick = { expanded = !expanded }) {
-                        ThetaText(if (expanded) "收起" else "展开", role = ThetaTextRole.LABEL_SMALL)
+            }
+            if (hasExpandable) {
+                ChevronRightIcon(tint = contentColor, size = 13.dp, rotationDegrees = arrowRot)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded && hasExpandable,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(tokens.outlineVariant.copy(alpha = 0.25f)),
+                )
+                when (item.kind) {
+                    RemoteItemKind.FILE_CHANGE -> {
+                        if (item.text.isNotBlank()) {
+                            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                                UnifiedDiffView(diffText = item.text)
+                            }
+                        }
                     }
-                }
-            }
-            if (item.status.isNotBlank() || item.exitCode != null) {
-                val meta = buildString {
-                    if (item.status.isNotBlank()) append(item.status)
-                    item.exitCode?.let { append(" · exit=$it") }
-                }
-                ThetaText(meta, role = ThetaTextRole.LABEL_SMALL, color = tokens.onSurfaceVariant)
-            }
-            if (expanded) {
-                if (item.detail.isNotBlank() && item.kind == RemoteItemKind.TOOL) {
-                    ThetaText(item.detail, role = ThetaTextRole.LABEL_SMALL, color = tokens.onSurfaceVariant)
-                }
-                if (item.text.isNotBlank()) {
-                    ThetaText(item.text, role = ThetaTextRole.BODY_SMALL)
+                    RemoteItemKind.REASONING, RemoteItemKind.PLAN -> {
+                        RemoteMarkdownText(
+                            text = item.text,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                            textColor = tokens.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        if (item.detail.isNotBlank()) {
+                            ThetaText(
+                                text = item.detail,
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                role = ThetaTextRole.LABEL_SMALL,
+                                color = tokens.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (item.text.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp)
+                                    .heightIn(max = 240.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(tokens.surfaceContainerHigh.copy(alpha = 0.65f))
+                                    .verticalScroll(rememberScrollState())
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(10.dp),
+                            ) {
+                                SelectionContainer {
+                                    BasicText(
+                                        text = item.text,
+                                        style = TextStyle(
+                                            color = tokens.onSurface,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.5.sp,
+                                        ),
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onCopy(item.text) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    CopyIcon(tint = tokens.onSurfaceVariant, size = 12.dp)
+                                    ThetaText("复制输出", role = ThetaTextRole.LABEL_SMALL, color = tokens.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PendingApprovalCard(
     approval: PendingApproval,
@@ -414,60 +999,87 @@ private fun PendingApprovalCard(
 ) {
     val tokens = ThetaUi.tokens
     val answers = remember(approval.requestIdKey) { mutableStateMapOf<String, String>() }
-    ThetaCard(Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(tokens.cardContainer)
+            .border(1.dp, tokens.primary.copy(alpha = 0.5f), shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ThetaStatusBadge(label = "需要确认", positive = false)
+            ThetaText(approval.title, role = ThetaTextRole.TITLE_SMALL, fontWeight = FontWeight.SemiBold)
+        }
+        if (approval.detail.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.surfaceContainer)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(10.dp),
             ) {
-                ThetaStatusBadge(label = "需要确认", positive = false)
-                ThetaText(approval.title, role = ThetaTextRole.TITLE_SMALL, fontWeight = FontWeight.SemiBold)
+                SelectionContainer {
+                    BasicText(
+                        text = approval.detail,
+                        style = TextStyle(
+                            color = tokens.onSurface,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                        ),
+                    )
+                }
             }
-            if (approval.detail.isNotBlank()) {
-                ThetaText(approval.detail, role = ThetaTextRole.BODY_SMALL)
+        }
+        if (approval.kind == ApprovalKind.CODEX_USER_INPUT) {
+            approval.questions.forEach { q ->
+                ThetaText(q.question.ifBlank { q.header }, role = ThetaTextRole.LABEL_MEDIUM)
+                if (q.options.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        q.options.take(6).forEach { opt ->
+                            ThetaFilterChip(
+                                selected = answers[q.id] == opt,
+                                onClick = { answers[q.id] = opt },
+                                label = opt,
+                            )
+                        }
+                    }
+                } else {
+                    ThetaTextField(
+                        value = answers[q.id].orEmpty(),
+                        onValueChange = { answers[q.id] = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { ThetaText("输入回答") },
+                        singleLine = true,
+                    )
+                }
             }
-            if (approval.kind == ApprovalKind.CODEX_USER_INPUT) {
-                approval.questions.forEach { q ->
-                    ThetaText(q.question.ifBlank { q.header }, role = ThetaTextRole.LABEL_MEDIUM)
-                    if (q.options.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            q.options.take(4).forEach { opt ->
-                                ThetaFilterChip(
-                                    selected = answers[q.id] == opt,
-                                    onClick = { answers[q.id] = opt },
-                                    label = opt,
-                                )
-                            }
+            ThetaPrimaryButton(onClick = { onRespond("", answers.toMap()) }) {
+                ThetaText("提交回答")
+            }
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                approval.options.forEach { opt ->
+                    if (opt.id == "accept" || opt.kind.startsWith("allow")) {
+                        ThetaPrimaryButton(onClick = { onRespond(opt.id, emptyMap()) }) {
+                            ThetaText(opt.label, role = ThetaTextRole.LABEL_MEDIUM)
                         }
                     } else {
-                        ThetaTextField(
-                            value = answers[q.id].orEmpty(),
-                            onValueChange = { answers[q.id] = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { ThetaText("输入回答") },
-                            singleLine = true,
-                        )
-                    }
-                }
-                ThetaPrimaryButton(
-                    onClick = { onRespond("", answers.toMap()) },
-                ) {
-                    ThetaText("提交回答")
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    approval.options.forEach { opt ->
-                        if (opt.id == "accept" || opt.kind.startsWith("allow")) {
-                            ThetaPrimaryButton(onClick = { onRespond(opt.id, emptyMap()) }) {
-                                ThetaText(opt.label, role = ThetaTextRole.LABEL_MEDIUM)
-                            }
-                        } else {
-                            ThetaSecondaryButton(onClick = { onRespond(opt.id, emptyMap()) }) {
-                                ThetaText(opt.label, role = ThetaTextRole.LABEL_MEDIUM)
-                            }
+                        ThetaSecondaryButton(onClick = { onRespond(opt.id, emptyMap()) }) {
+                            ThetaText(opt.label, role = ThetaTextRole.LABEL_MEDIUM)
                         }
                     }
                 }
@@ -476,6 +1088,191 @@ private fun PendingApprovalCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SessionEmptyWelcome(
+    engineName: String,
+    folderName: String,
+    readOnly: Boolean,
+    onQuickPrompt: (String) -> Unit,
+) {
+    val tokens = ThetaUi.tokens
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(tokens.surfaceContainer)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+        ) {
+            ThetaText(engineName, role = ThetaTextRole.LABEL_MEDIUM, color = tokens.primary, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(12.dp))
+        ThetaText(
+            text = if (readOnly) "只读实时追踪中" else "准备就绪",
+            role = ThetaTextRole.TITLE_LARGE,
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (folderName.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            ThetaText(
+                text = folderName,
+                role = ThetaTextRole.BODY_SMALL,
+                color = tokens.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!readOnly) {
+            Spacer(Modifier.height(18.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("总结当前项目结构", "检查 git 状态与改动", "运行测试并汇报结果").forEach { prompt ->
+                    ThetaFilterChip(
+                        selected = false,
+                        onClick = { onQuickPrompt(prompt) },
+                        label = prompt,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingComposerDock(
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    isCodex: Boolean,
+    isRunning: Boolean,
+    sending: Boolean,
+    readOnly: Boolean,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val tokens = ThetaUi.tokens
+    val canSend = draft.isNotBlank() && !sending && !readOnly
+    val isSteer = isRunning && isCodex && draft.isNotBlank()
+    val placeholderText = when {
+        readOnly -> "桌面端占用写锁，跑完后自动解锁"
+        isRunning && isCodex -> "运行中插话纠偏…"
+        else -> "输入指令…"
+    }
+    val shape = RoundedCornerShape(24.dp)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(tokens.composerContainer)
+                .border(0.6.dp, tokens.outlineVariant.copy(alpha = 0.45f), shape)
+                .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (draft.isEmpty()) {
+                    BasicText(
+                        text = placeholderText,
+                        style = TextStyle(
+                            color = tokens.onSurfaceVariant,
+                            fontSize = 15.sp,
+                            lineHeight = 21.sp,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !readOnly,
+                    minLines = 1,
+                    maxLines = 5,
+                    cursorBrush = SolidColor(tokens.primary),
+                    textStyle = TextStyle(
+                        color = if (readOnly) tokens.disabledContent else tokens.onSurface,
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp,
+                    ),
+                )
+            }
+
+            if (isRunning) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(tokens.errorContainer)
+                        .clickable(onClick = onStop),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    StopSquareIcon(tint = tokens.error, size = 14.dp)
+                }
+            }
+
+            if (sending) {
+                Box(
+                    modifier = Modifier.size(36.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ThetaCircularProgress(size = 18.dp, strokeWidth = 2.dp)
+                }
+            } else if (isSteer) {
+                Box(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(CircleShape)
+                        .background(if (canSend) tokens.primary else tokens.surfaceContainerHigh)
+                        .clickable(enabled = canSend, onClick = onSend)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ThetaText(
+                        text = "插话",
+                        role = ThetaTextRole.LABEL_MEDIUM,
+                        color = if (canSend) tokens.onPrimary else tokens.disabledContent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (canSend) tokens.primary else tokens.surfaceContainerHigh)
+                        .clickable(enabled = canSend, onClick = onSend),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SendArrowIcon(
+                        tint = if (canSend) tokens.onPrimary else tokens.disabledContent,
+                        size = 18.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NewPcSessionScreen(
     ctx: PluginContext,
@@ -521,17 +1318,22 @@ fun NewPcSessionScreen(
             return@ThetaSettingsPage
         }
 
-        ThetaSectionTitle("目标主机")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            hosts.forEach { h ->
-                ThetaFilterChip(
-                    selected = h.id == selectedHostId,
-                    onClick = {
-                        selectedHostId = h.id
-                        if (cwd.isBlank()) cwd = h.defaultCwd
-                    },
-                    label = h.name,
-                )
+        if (hosts.size > 1) {
+            ThetaSectionTitle("目标主机")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                hosts.forEach { h ->
+                    ThetaFilterChip(
+                        selected = h.id == selectedHostId,
+                        onClick = {
+                            selectedHostId = h.id
+                            if (cwd.isBlank()) cwd = h.defaultCwd
+                        },
+                        label = h.name,
+                    )
+                }
             }
         }
 
@@ -543,7 +1345,7 @@ fun NewPcSessionScreen(
         )
         if (engineIdx == 1) {
             val profiles = host?.acpProfileIds ?: listOf("agy")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 profiles.forEach { p ->
                     ThetaFilterChip(
                         selected = profileId == p,
@@ -675,26 +1477,36 @@ fun DesktopRemoteLaunchScreen(
 ) {
     val settings by controller.settings.collectAsState()
     val host = settings.hosts.firstOrNull { it.enabled } ?: settings.hosts.firstOrNull()
-    val url = if (isAntigravity) {
+    var tabIdx by remember(isAntigravity) { mutableStateOf(if (isAntigravity) 0 else 1) }
+    val showingAgy = tabIdx == 0
+    val url = if (showingAgy) {
         host?.desktopAgyUrl ?: DEFAULT_DESKTOP_AGY_URL
     } else {
         host?.desktopCodexUrl ?: DEFAULT_DESKTOP_CODEX_URL
     }
-    val title = if (isAntigravity) "Antigravity 桌面实时视图" else "Codex 桌面实时视图"
+    val title = if (showingAgy) "Antigravity 桌面实时视图" else "Codex 桌面实时视图"
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
 
     ThetaSettingsPage(
-        title = title,
+        title = "桌面端实时视图",
         onBack = onBack,
     ) {
+        ThetaSegmentedTabs(
+            labels = listOf("Antigravity 桌面端", "Codex 桌面端"),
+            selectedIndex = tabIdx,
+            onSelect = {
+                tabIdx = it
+                status = null
+            },
+        )
         ThetaCard(Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 ThetaText(
-                    text = if (isAntigravity) {
+                    text = if (showingAgy) {
                         "在 Windows 的 Antigravity 桌面端打开 Settings -> Environments -> Enable Remote Control，即可在此直接接管所有活跃窗口、Plan、Diff 和审批弹窗。"
                     } else {
                         "Codex 桌面端正在运行某条会话时，原生写锁会阻止外部进程抢占。可通过官方 Remote Control 直接查看实时输出与处理审批。"

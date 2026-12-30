@@ -31,6 +31,9 @@ data class PcAgentsSettings(
     val hosts: List<PcHostConfig> = emptyList(),
     val keepAliveEnabled: Boolean = true,
     val selectedHostId: String? = null,
+    val sidebarSessionLimit: Int = 3,
+    val hideSubagentThreads: Boolean = true,
+    val sidebarProjectFilter: String = "",
 )
 
 data class ParsedPairingPayload(

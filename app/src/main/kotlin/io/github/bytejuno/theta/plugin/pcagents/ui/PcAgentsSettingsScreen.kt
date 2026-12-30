@@ -205,6 +205,78 @@ fun PcAgentsSettingsScreen(
                         }
                     }
 
+                    ThetaSectionTitle("侧边栏显示与过滤")
+                    val limitOptions = listOf(0, 3, 5, 10)
+                    val limitLabels = listOf("仅活跃", "3 条", "5 条", "10 条")
+                    val selectedLimitIdx = limitOptions.indexOf(settings.sidebarSessionLimit).takeIf { it >= 0 } ?: 1
+                    var projectFilterDraft by remember(settings.sidebarProjectFilter) {
+                        mutableStateOf(settings.sidebarProjectFilter)
+                    }
+                    ThetaCard(Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            ThetaText(
+                                text = "侧边栏显示最近空闲会话数",
+                                role = ThetaTextRole.BODY_MEDIUM,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            ThetaSegmentedTabs(
+                                labels = limitLabels,
+                                selectedIndex = selectedLimitIdx,
+                                onSelect = { idx ->
+                                    scope.launch {
+                                        controller.setSidebarSessionLimit(limitOptions[idx])
+                                        feedback = "侧边栏最近会话上限：${limitLabels[idx]}"
+                                    }
+                                },
+                                compact = true,
+                            )
+                        }
+                        ThetaDivider()
+                        ThetaSwitchRow(
+                            title = "隐藏 Codex 子 Agent 线程",
+                            subtitle = "自动过滤 Codex subAgent 与 exec 内部后台线程，避免会话列表刷屏",
+                            checked = settings.hideSubagentThreads,
+                            onCheckedChange = { checked ->
+                                scope.launch {
+                                    controller.setHideSubagentThreads(checked)
+                                    feedback = if (checked) "已隐藏子 Agent 线程" else "已显示全部线程"
+                                }
+                            },
+                        )
+                        ThetaDivider()
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ThetaTextField(
+                                value = projectFilterDraft,
+                                onValueChange = { projectFilterDraft = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { ThetaText("侧边栏目录过滤（可选）") },
+                                placeholder = { ThetaText("留空显示全部，或填项目文件夹名") },
+                                singleLine = true,
+                            )
+                            if (projectFilterDraft.trim() != settings.sidebarProjectFilter) {
+                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                    ThetaTonalButton(
+                                        onClick = {
+                                            scope.launch {
+                                                controller.setSidebarProjectFilter(projectFilterDraft)
+                                                feedback = if (projectFilterDraft.isBlank()) "已清除目录过滤" else "已应用目录过滤"
+                                            }
+                                        },
+                                    ) {
+                                        ThetaText("保存过滤条件", role = ThetaTextRole.LABEL_MEDIUM)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ThetaHintText("运行中与待审批的会话始终在侧边栏置顶；其余历史会话可随时在「全部会话」中搜索。")
+
                     ThetaSectionTitle("运行与向导")
                     ThetaCard(Modifier.fillMaxWidth()) {
                         ThetaSwitchRow(

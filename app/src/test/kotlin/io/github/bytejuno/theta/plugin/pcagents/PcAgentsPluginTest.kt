@@ -1,6 +1,8 @@
 package io.github.bytejuno.theta.plugin.pcagents
 
 import android.content.Context
+import io.github.bytejuno.theta.plugin.pcagents.ui.MarkdownBlock
+import io.github.bytejuno.theta.plugin.pcagents.ui.parseMarkdownBlocks
 import io.github.bytejuno.thetacore.sdk.Extension
 import io.github.bytejuno.thetacore.sdk.KeepAliveBridge
 import io.github.bytejuno.thetacore.sdk.KeepAliveLease
@@ -224,6 +226,7 @@ class PcAgentsPluginTest {
         val server = MockWebServer()
         val seenAuths = CopyOnWriteArrayList<String>()
         val receivedServerResponses = CopyOnWriteArrayList<JsonObject>()
+        val receivedListParams = CopyOnWriteArrayList<JsonObject>()
         var initializedNotified = false
 
         server.dispatcher = object : Dispatcher() {
@@ -275,7 +278,10 @@ class PcAgentsPluginTest {
                                     "initialize" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"codexHome":"C:\\codex","platformFamily":"windows","platformOs":"windows","userAgent":"codex"}}""")
                                     "initialized" -> initializedNotified = true
                                     "thread/loaded/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"data":["codex-th-1"]}}""")
-                                    "thread/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"data":[{"id":"codex-th-1","name":"Build App","cwd":"D:\\Projects\\demo","status":{"type":"idle"},"updatedAt":1767000100}]}}""")
+                                    "thread/list" -> {
+                                        receivedListParams += msg["params"]?.jsonObject ?: buildJsonObject {}
+                                        webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"data":[{"id":"codex-th-1","name":"Build App","cwd":"D:\\Projects\\demo","status":{"type":"idle"},"updatedAt":1767000100,"source":"vscode"},{"id":"codex-sub-1","name":"Internal review","cwd":"D:\\Projects\\demo","status":{"type":"idle"},"updatedAt":1767000120,"source":{"subAgent":"review"}}]}}""")
+                                    }
                                     "model/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"data":[{"id":"gpt-5-codex","displayName":"GPT-5 Codex"}]}}""")
                                     "thread/read" -> webSocket.send(
                                         """{"jsonrpc":"2.0","id":$id,"result":{"thread":{"id":"codex-th-1","name":"Build App","cwd":"D:\\Projects\\demo","model":"gpt-5-codex","turns":[{"id":"u1","status":"completed","items":[{"id":"i1","type":"agentMessage","text":"All green"}]}]}}}""",
@@ -340,6 +346,11 @@ class PcAgentsPluginTest {
             val listResult = tools.getValue("pc_agent_sessions").call(buildJsonObject {}, env)
             val arr = listResult.structured!!.jsonObject["sessions"]!!.jsonArray
             assertEquals(2, arr.size)
+            val defaultListParams = receivedListParams.first()
+            assertEquals("false", defaultListParams["archived"]?.jsonPrimitive?.contentOrNull)
+            assertEquals("updated_at", defaultListParams["sortKey"]?.jsonPrimitive?.contentOrNull)
+            val sourceKinds = defaultListParams["sourceKinds"]!!.jsonArray.map { it.jsonPrimitive.content }
+            assertEquals(listOf("cli", "vscode", "appServer"), sourceKinds)
 
             // Open Codex session and wait for pending approval notification
             val codexKey = RemoteSessionKey("pc1", AgentEngineKind.CODEX, "codex", "codex-th-1")
@@ -378,6 +389,87 @@ class PcAgentsPluginTest {
             kotlinx.coroutines.delay(150)
             server.close()
         }
+    }
+
+    @Test
+    fun codexFilteringSidebarCapSettingsMigrationAndMarkdownParser() {
+        // Legacy v0.1.0 settings JSON migration
+        val migrated = PcAgentsConfig.decodeSettings("""{"hosts":[],"keepAliveEnabled":false}""")
+        assertFalse(migrated.keepAliveEnabled)
+        assertEquals(3, migrated.sidebarSessionLimit)
+        assertTrue(migrated.hideSubagentThreads)
+        assertEquals("", migrated.sidebarProjectFilter)
+
+        // SessionSource parsing for string & object variants
+        assertEquals("vscode", CodexProtocol.parseSessionSource(json.parseToJsonElement(""""vscode"""")))
+        assertEquals("subAgent:review", CodexProtocol.parseSessionSource(json.parseToJsonElement("""{"subAgent":"review"}""")))
+        assertEquals("custom:my-tool", CodexProtocol.parseSessionSource(json.parseToJsonElement("""{"custom":"my-tool"}""")))
+        assertTrue(CodexProtocol.isInternalThreadSource("subAgent"))
+        assertTrue(CodexProtocol.isInternalThreadSource("subAgent:review"))
+        assertTrue(CodexProtocol.isInternalThreadSource("exec"))
+        assertFalse(CodexProtocol.isInternalThreadSource("vscode"))
+        assertFalse(CodexProtocol.isInternalThreadSource("cli"))
+
+        val subThread = CodexProtocol.parseThreadSummary(
+            json.parseToJsonElement("""{"id":"s-sub","name":"Sub","source":{"subAgent":"review"},"updatedAt":1767000000}""").jsonObject,
+            "h1",
+            "PC",
+            emptySet(),
+        )
+        assertEquals("subAgent:review", subThread!!.source)
+
+        // Sidebar capping & urgent preservation
+        val sessions = listOf(
+            RemoteSessionSummary(RemoteSessionKey("h1", AgentEngineKind.CODEX, "codex", "idle-1"), "PC", "Idle 1", cwd = "D:\\app-a", updatedAtMs = 1000L),
+            RemoteSessionSummary(RemoteSessionKey("h1", AgentEngineKind.CODEX, "codex", "idle-2"), "PC", "Idle 2", cwd = "D:\\app-b", updatedAtMs = 3000L),
+            RemoteSessionSummary(RemoteSessionKey("h1", AgentEngineKind.CODEX, "codex", "idle-3"), "PC", "Idle 3", cwd = "D:\\app-a", updatedAtMs = 2000L),
+            RemoteSessionSummary(RemoteSessionKey("h1", AgentEngineKind.CODEX, "codex", "run-1"), "PC", "Running", cwd = "D:\\other", active = true, updatedAtMs = 500L),
+            RemoteSessionSummary(RemoteSessionKey("h1", AgentEngineKind.CODEX, "codex", "wait-1"), "PC", "Approval", cwd = "D:\\other", pendingApprovalCount = 1, updatedAtMs = 400L),
+        )
+        val onlyUrgent = PcAgentsSessionGroup.selectSidebarSessions(sessions, PcAgentsSettings(sidebarSessionLimit = 0))
+        assertEquals(listOf("wait-1", "run-1"), onlyUrgent.map { it.key.sessionId })
+
+        val capped2 = PcAgentsSessionGroup.selectSidebarSessions(sessions, PcAgentsSettings(sidebarSessionLimit = 2))
+        assertEquals(listOf("wait-1", "run-1", "idle-2", "idle-3"), capped2.map { it.key.sessionId })
+
+        val filteredA = PcAgentsSessionGroup.selectSidebarSessions(
+            sessions,
+            PcAgentsSettings(sidebarSessionLimit = 5, sidebarProjectFilter = "app-a"),
+        )
+        assertEquals(listOf("wait-1", "run-1", "idle-3", "idle-1"), filteredA.map { it.key.sessionId })
+
+        // Markdown block parser (incl. unclosed streaming fence)
+        val md = """
+            # Title
+
+            Intro paragraph with `code`.
+
+            - one
+            - two
+
+            1. first
+            2. second
+
+            > quoted
+
+            ---
+
+            ```kotlin
+            val x = 1
+            ```
+
+            ```diff
+            +added
+        """.trimIndent()
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(MarkdownBlock.Heading(1, "Title"), blocks[0])
+        assertEquals(MarkdownBlock.Paragraph("Intro paragraph with `code`."), blocks[1])
+        assertEquals(MarkdownBlock.BulletList(listOf("one", "two")), blocks[2])
+        assertEquals(MarkdownBlock.OrderedList(listOf("1." to "first", "2." to "second")), blocks[3])
+        assertEquals(MarkdownBlock.Quote("quoted"), blocks[4])
+        assertEquals(MarkdownBlock.Divider, blocks[5])
+        assertEquals(MarkdownBlock.CodeBlock("kotlin", "val x = 1"), blocks[6])
+        assertEquals(MarkdownBlock.CodeBlock("diff", "+added"), blocks[7])
     }
 }
 

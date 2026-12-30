@@ -199,6 +199,19 @@ class PcAgentsController(
         syncKeepAlive()
     }
 
+    suspend fun setSidebarSessionLimit(limit: Int) {
+        persistSettings(_settings.value.copy(sidebarSessionLimit = limit.coerceIn(0, 20)))
+    }
+
+    suspend fun setHideSubagentThreads(hide: Boolean) {
+        persistSettings(_settings.value.copy(hideSubagentThreads = hide))
+        refreshAllHosts()
+    }
+
+    suspend fun setSidebarProjectFilter(filter: String) {
+        persistSettings(_settings.value.copy(sidebarProjectFilter = filter.trim()))
+    }
+
     suspend fun setHostEnabled(hostId: String, enabled: Boolean) {
         val current = _settings.value
         val updated = current.hosts.map { if (it.id == hostId) it.copy(enabled = enabled) else it }
@@ -309,10 +322,19 @@ class PcAgentsController(
         if (codexAvailable) {
             runCatching {
                 val client = ensureCodexClient(cfg)
+                val hideSubagents = _settings.value.hideSubagentThreads
                 val loaded = runCatching { CodexProtocol.listLoadedThreadIds(client.ws) }.getOrDefault(emptySet())
-                val threads = CodexProtocol.listThreads(client.ws, limit = 30)
+                val threads = CodexProtocol.listThreads(
+                    client.ws,
+                    limit = 40,
+                    includeSubagents = !hideSubagents,
+                )
                 val pendingMap = pendingCountMapFor(cfg.id, AgentEngineKind.CODEX, "codex")
                 threads.mapNotNull { CodexProtocol.parseThreadSummary(it, cfg.id, cfg.name, loaded, pendingMap) }
+                    .let { list ->
+                        if (hideSubagents) list.filterNot { CodexProtocol.isInternalThreadSource(it.source) }
+                        else list
+                    }
             }.onSuccess { collected += it }
                 .onFailure { anyError = anyError ?: it.message ?: it.javaClass.simpleName }
         }

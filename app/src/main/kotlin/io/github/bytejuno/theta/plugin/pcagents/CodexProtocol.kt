@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -30,7 +31,7 @@ object CodexProtocol {
                 putJsonObject("clientInfo") {
                     put("name", "theta-pc-agents")
                     put("title", "Theta PC Agents")
-                    put("version", "0.1.0")
+                    put("version", "0.2.0")
                 }
                 putJsonObject("capabilities") {
                     put("experimentalApi", true)
@@ -42,11 +43,29 @@ object CodexProtocol {
         return result
     }
 
-    suspend fun listThreads(client: JsonRpcWebSocketClient, limit: Int = 40): List<JsonObject> {
+    suspend fun listThreads(
+        client: JsonRpcWebSocketClient,
+        limit: Int = 40,
+        includeSubagents: Boolean = false,
+        cwdFilter: String? = null,
+    ): List<JsonObject> {
         val res = client.request(
             method = "thread/list",
             params = buildJsonObject {
                 put("limit", limit)
+                put("archived", false)
+                put("sortKey", "updated_at")
+                put("sortDirection", "desc")
+                if (!includeSubagents) {
+                    putJsonArray("sourceKinds") {
+                        add(JsonPrimitive("cli"))
+                        add(JsonPrimitive("vscode"))
+                        add(JsonPrimitive("appServer"))
+                    }
+                }
+                if (!cwdFilter.isNullOrBlank()) {
+                    put("cwd", cwdFilter)
+                }
             },
         )
         return (res["data"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
@@ -187,6 +206,28 @@ object CodexProtocol {
         }
     }
 
+    fun parseSessionSource(elem: JsonElement?): String = when (elem) {
+        is JsonPrimitive -> elem.contentOrNull.orEmpty()
+        is JsonObject -> when {
+            "subAgent" in elem -> {
+                val sub = elem["subAgent"]
+                when (sub) {
+                    is JsonPrimitive -> "subAgent:${sub.contentOrNull.orEmpty()}".trimEnd(':')
+                    else -> "subAgent"
+                }
+            }
+            "custom" in elem -> {
+                val c = (elem["custom"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (c.isNotBlank()) "custom:$c" else "custom"
+            }
+            else -> ""
+        }
+        else -> ""
+    }
+
+    fun isInternalThreadSource(source: String): Boolean =
+        source.startsWith("subAgent", ignoreCase = true) || source.equals("exec", ignoreCase = true)
+
     fun parseThreadSummary(
         thread: JsonObject,
         hostId: String,
@@ -228,7 +269,7 @@ object CodexProtocol {
             active = isActive,
             loaded = id in loadedIds,
             pendingApprovalCount = maxOf(localPending, flagAttention),
-            source = thread["source"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            source = parseSessionSource(thread["source"]),
         )
     }
 
