@@ -8,7 +8,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 
-const BRIDGE_VERSION = '0.2.1';
+const BRIDGE_VERSION = '0.3.0';
 const DEFAULT_PORT = 4590;
 const DEFAULT_PCBRIDGE_SERIAL = '127.0.0.1:18583';
 const EVENT_BUFFER_LIMIT = 500;

@@ -37,7 +37,7 @@ object CodexProtocol {
                     putJsonObject("clientInfo") {
                         put("name", "theta-pc-agents")
                         put("title", "Theta PC Agents")
-                        put("version", "0.2.1")
+                        put("version", "0.3.0")
                     }
                     putJsonObject("capabilities") {
                         put("experimentalApi", true)
