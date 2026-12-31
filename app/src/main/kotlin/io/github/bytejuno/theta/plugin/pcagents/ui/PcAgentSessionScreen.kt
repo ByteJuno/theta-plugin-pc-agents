@@ -128,33 +128,36 @@ fun PcAgentSessionScreen(
     var dismissedError by remember(activeKey) { mutableStateOf<String?>(null) }
     var actionFeedback by remember { mutableStateOf<String?>(null) }
 
-    when (overlay) {
-        SessionOverlay.BROWSER -> {
-            PcSessionsBrowserScreen(
-                ctx = ctx,
-                controller = controller,
-                onBack = { overlay = null },
-            )
-            return
+    val page = Modifier.pluginMotion(overlay)
+    if (overlay != null) {
+        Box(page) {
+            when (overlay) {
+                SessionOverlay.BROWSER -> {
+                    PcSessionsBrowserScreen(
+                        ctx = ctx,
+                        controller = controller,
+                        onBack = { overlay = null },
+                    )
+                }
+                SessionOverlay.DESKTOP -> {
+                    DesktopRemoteLaunchScreen(
+                        ctx = ctx,
+                        controller = controller,
+                        isAntigravity = activeKey.engine != AgentEngineKind.CODEX,
+                        onBack = { overlay = null },
+                    )
+                }
+                SessionOverlay.NEW_SESSION -> {
+                    NewPcSessionScreen(
+                        ctx = ctx,
+                        controller = controller,
+                        onBack = { overlay = null },
+                    )
+                }
+                null -> Unit
+            }
         }
-        SessionOverlay.DESKTOP -> {
-            DesktopRemoteLaunchScreen(
-                ctx = ctx,
-                controller = controller,
-                isAntigravity = activeKey.engine != AgentEngineKind.CODEX,
-                onBack = { overlay = null },
-            )
-            return
-        }
-        SessionOverlay.NEW_SESSION -> {
-            NewPcSessionScreen(
-                ctx = ctx,
-                controller = controller,
-                onBack = { overlay = null },
-            )
-            return
-        }
-        null -> Unit
+        return
     }
 
     LaunchedEffect(actionFeedback) {
@@ -197,7 +200,7 @@ fun PcAgentSessionScreen(
     val folderName = current?.cwd?.substringAfterLast('\\')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 
     Column(
-        modifier = Modifier
+        modifier = page
             .fillMaxSize()
             .background(tokens.canvas)
             .imePadding(),
@@ -385,7 +388,6 @@ fun PcAgentSessionScreen(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(tokens.surfaceContainerHigh)
-                        .border(0.5.dp, tokens.outlineVariant.copy(alpha = 0.35f), CircleShape)
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     ThetaText(toast.orEmpty(), role = ThetaTextRole.LABEL_SMALL, color = tokens.onSurface)
@@ -404,7 +406,6 @@ fun PcAgentSessionScreen(
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(tokens.composerContainer)
-                        .border(0.6.dp, tokens.outlineVariant.copy(alpha = 0.45f), CircleShape)
                         .semantics { contentDescription = "滚动到底部" }
                         .clickable(role = Role.Button) {
                             scope.launch {
@@ -1191,7 +1192,6 @@ private fun FloatingComposerDock(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(tokens.composerContainer)
-                .border(0.6.dp, tokens.outlineVariant.copy(alpha = 0.45f), shape)
                 .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
