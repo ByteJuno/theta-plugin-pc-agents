@@ -3,13 +3,13 @@ package io.github.bytejuno.theta.plugin.pcagents.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -53,9 +53,9 @@ import io.github.bytejuno.thetacore.sdk.ui.ThetaTextField
 import io.github.bytejuno.thetacore.sdk.ui.ThetaTextRole
 import io.github.bytejuno.thetacore.sdk.ui.ThetaTonalButton
 import io.github.bytejuno.thetacore.sdk.ui.ThetaUi
+import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 private enum class SettingsRoute {
     HOME,
@@ -90,7 +90,7 @@ fun PcAgentsSettingsScreen(
         feedback = "已复制 $label"
     }
 
-    Crossfade(targetState = route, label = "pc_agents_settings_route") { current ->
+    PluginPage(route) { current ->
         when (current) {
             SettingsRoute.HOME -> {
                 var pairingInput by remember { mutableStateOf("") } // not saveable (contains token)
@@ -129,7 +129,7 @@ fun PcAgentsSettingsScreen(
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PluginActions {
                                 ThetaPrimaryButton(
                                     onClick = {
                                         importing = true
@@ -146,12 +146,13 @@ fun PcAgentsSettingsScreen(
                                         }
                                     },
                                     enabled = !importing && pairingInput.isNotBlank(),
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                 ) {
                                     if (importing) ThetaCircularProgress(size = 16.dp)
                                     else ThetaText("一键导入配对", fontWeight = FontWeight.Medium)
                                 }
                                 ThetaSecondaryButton(
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     onClick = {
                                         editingHostId = null
                                         route = SettingsRoute.EDIT_HOST
@@ -177,12 +178,11 @@ fun PcAgentsSettingsScreen(
                                 val st = statuses.firstOrNull { it.hostId == host.id }
                                 if (idx > 0) ThetaDivider()
                                 ThetaLinkRow(
+                                    leadingContent = { TerminalIcon(tint = ThetaUi.tokens.primary, size = 22.dp) },
                                     title = host.name,
                                     summary = buildString {
                                         append(host.baseUrl)
                                         if (st != null) {
-                                            append(" · ")
-                                            append(if (st.bridgeOnline || st.codexWsState.name == "CONNECTED") "在线" else "未连接")
                                             if (st.sessionCount > 0) append(" · ${st.sessionCount} 会话")
                                         }
                                         st?.lastError?.let { append("\n$it") }
@@ -289,12 +289,14 @@ fun PcAgentsSettingsScreen(
                         )
                         ThetaDivider()
                         ThetaLinkRow(
+                            leadingContent = { ToolIcon(tint = ThetaUi.tokens.primary, size = 22.dp) },
                             title = "Windows 安装与桌面端设置向导",
                             summary = "查看 Tailscale 防火墙、Codex / Antigravity 桌面端 Remote Control 开启步骤",
                             onClick = { route = SettingsRoute.WINDOWS_GUIDE },
                         )
                         ThetaDivider()
                         ThetaLinkRow(
+                            leadingContent = { RefreshIcon(tint = ThetaUi.tokens.primary, size = 22.dp) },
                             title = "立即刷新全部主机会话",
                             summary = "同步 Codex 历史/活跃会话与 Antigravity ACP 会话列表",
                             onClick = {
@@ -426,7 +428,7 @@ fun PcAgentsSettingsScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PluginActions {
                         ThetaPrimaryButton(
                             onClick = {
                                 busy = true
@@ -456,7 +458,7 @@ fun PcAgentsSettingsScreen(
                                 }
                             },
                             enabled = !busy && baseUrl.isNotBlank(),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) { ThetaText("保存") }
 
                         if (existing != null) {
@@ -470,6 +472,7 @@ fun PcAgentsSettingsScreen(
                                     }
                                 },
                                 enabled = !busy,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) { ThetaText("测试诊断") }
                         }
                     }

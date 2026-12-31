@@ -1,7 +1,8 @@
 package io.github.bytejuno.theta.plugin.pcagents.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -429,24 +431,30 @@ private fun MarkdownCodeBlock(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(tokens.surfaceContainer)
-            .border(0.6.dp, tokens.outlineVariant.copy(alpha = 0.35f), shape),
+            .background(tokens.surfaceContainer),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(tokens.surfaceContainerHigh.copy(alpha = 0.55f))
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .heightIn(min = 36.dp)
+                .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             ThetaText(
                 text = language.ifBlank { "code" },
+                modifier = Modifier.weight(1f),
                 role = ThetaTextRole.LABEL_SMALL,
                 color = tokens.onSurfaceVariant,
                 fontWeight = FontWeight.Medium,
             )
             if (onCopyCode != null) {
+                val copyTint by animateColorAsState(
+                    if (copied) tokens.primary else tokens.onSurfaceVariant,
+                    animationSpec = tween(160),
+                    label = "code_copy",
+                )
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -454,15 +462,16 @@ private fun MarkdownCodeBlock(
                             onCopyCode(code)
                             copied = true
                         }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    CopyIcon(tint = if (copied) tokens.primary else tokens.onSurfaceVariant, size = 13.dp)
+                    CopyIcon(tint = copyTint, size = 13.dp)
                     ThetaText(
                         text = if (copied) "已复制" else "复制",
                         role = ThetaTextRole.LABEL_SMALL,
-                        color = if (copied) tokens.primary else tokens.onSurfaceVariant,
+                        color = copyTint,
                     )
                 }
             }

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,6 +54,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -124,33 +128,36 @@ fun PcAgentSessionScreen(
     var dismissedError by remember(activeKey) { mutableStateOf<String?>(null) }
     var actionFeedback by remember { mutableStateOf<String?>(null) }
 
-    when (overlay) {
-        SessionOverlay.BROWSER -> {
-            PcSessionsBrowserScreen(
-                ctx = ctx,
-                controller = controller,
-                onBack = { overlay = null },
-            )
-            return
+    val page = Modifier.pluginMotion(overlay)
+    if (overlay != null) {
+        Box(page) {
+            when (overlay) {
+                SessionOverlay.BROWSER -> {
+                    PcSessionsBrowserScreen(
+                        ctx = ctx,
+                        controller = controller,
+                        onBack = { overlay = null },
+                    )
+                }
+                SessionOverlay.DESKTOP -> {
+                    DesktopRemoteLaunchScreen(
+                        ctx = ctx,
+                        controller = controller,
+                        isAntigravity = activeKey.engine != AgentEngineKind.CODEX,
+                        onBack = { overlay = null },
+                    )
+                }
+                SessionOverlay.NEW_SESSION -> {
+                    NewPcSessionScreen(
+                        ctx = ctx,
+                        controller = controller,
+                        onBack = { overlay = null },
+                    )
+                }
+                null -> Unit
+            }
         }
-        SessionOverlay.DESKTOP -> {
-            DesktopRemoteLaunchScreen(
-                ctx = ctx,
-                controller = controller,
-                isAntigravity = activeKey.engine != AgentEngineKind.CODEX,
-                onBack = { overlay = null },
-            )
-            return
-        }
-        SessionOverlay.NEW_SESSION -> {
-            NewPcSessionScreen(
-                ctx = ctx,
-                controller = controller,
-                onBack = { overlay = null },
-            )
-            return
-        }
-        null -> Unit
+        return
     }
 
     LaunchedEffect(actionFeedback) {
@@ -193,7 +200,7 @@ fun PcAgentSessionScreen(
     val folderName = current?.cwd?.substringAfterLast('\\')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 
     Column(
-        modifier = Modifier
+        modifier = page
             .fillMaxSize()
             .background(tokens.canvas)
             .imePadding(),
@@ -374,14 +381,13 @@ fun PcAgentSessionScreen(
             androidx.compose.animation.AnimatedVisibility(
                 visible = !toast.isNullOrBlank(),
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(120)),
             ) {
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(tokens.surfaceContainerHigh)
-                        .border(0.5.dp, tokens.outlineVariant.copy(alpha = 0.35f), CircleShape)
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     ThetaText(toast.orEmpty(), role = ThetaTextRole.LABEL_SMALL, color = tokens.onSurface)
@@ -392,16 +398,16 @@ fun PcAgentSessionScreen(
             androidx.compose.animation.AnimatedVisibility(
                 visible = itemCount > 2 && !isNearBottom,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 10.dp),
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(120)),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(tokens.composerContainer)
-                        .border(0.6.dp, tokens.outlineVariant.copy(alpha = 0.45f), CircleShape)
-                        .clickable {
+                        .semantics { contentDescription = "滚动到底部" }
+                        .clickable(role = Role.Button) {
                             scope.launch {
                                 val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                                 listState.animateScrollToItem(target)
@@ -454,6 +460,7 @@ fun PcAgentSessionScreen(
             ) {
                 ThetaText(
                     text = "选择模型",
+                    color = tokens.onSurface,
                     role = ThetaTextRole.TITLE_MEDIUM,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -523,7 +530,7 @@ fun PcAgentSessionScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    ThetaText("本回合改动 Diff", role = ThetaTextRole.TITLE_MEDIUM, fontWeight = FontWeight.SemiBold)
+                    ThetaText("本回合改动 Diff", role = ThetaTextRole.TITLE_MEDIUM, color = tokens.onSurface, fontWeight = FontWeight.SemiBold)
                     ThetaTonalButton(onClick = {
                         copyToClipboard(ctx, current.diffText, "Diff")
                         actionFeedback = "已复制 Diff"
@@ -557,6 +564,7 @@ fun PcAgentSessionScreen(
             ) {
                 ThetaText(
                     text = "会话操作",
+                    color = tokens.onSurface,
                     role = ThetaTextRole.TITLE_MEDIUM,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -665,9 +673,10 @@ private fun SessionTopBar(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onBack),
+                .semantics { contentDescription = "返回" }
+                .clickable(role = Role.Button, onClick = onBack),
             contentAlignment = Alignment.Center,
         ) {
             BackChevronIcon(tint = tokens.onSurface, size = 20.dp)
@@ -751,9 +760,10 @@ private fun SessionTopBar(
 
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onMoreClick),
+                .semantics { contentDescription = "更多操作" }
+                .clickable(role = Role.Button, onClick = onMoreClick),
             contentAlignment = Alignment.Center,
         ) {
             MoreDotsIcon(tint = tokens.onSurface, size = 20.dp)
@@ -838,9 +848,13 @@ private fun ProcessStepPill(
 
     val containerColor = if (failed) tokens.errorContainer.copy(alpha = 0.7f) else tokens.surfaceContainer
     val contentColor = if (failed) tokens.onErrorContainer else tokens.onSurfaceVariant
-    val borderColor = (if (failed) tokens.error else tokens.outlineVariant).copy(alpha = 0.35f)
     val shape = RoundedCornerShape(14.dp)
-    val arrowRot by animateFloatAsState(if (expanded) 90f else 0f, label = "pill_chevron")
+    val duration = if (expanded) (if (tokens.isHyper) 220 else 200) else 160
+    val arrowRot by animateFloatAsState(
+        if (expanded) 90f else 0f,
+        animationSpec = tween(duration),
+        label = "pill_chevron",
+    )
 
     val hasExpandable = item.text.isNotBlank() || item.detail.isNotBlank()
     val label = when (item.kind) {
@@ -863,13 +877,12 @@ private fun ProcessStepPill(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(containerColor)
-            .border(0.5.dp, borderColor, shape),
+            .background(containerColor),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 40.dp)
+                .heightIn(min = 48.dp)
                 .clickable(enabled = hasExpandable) { expanded = !expanded }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -904,8 +917,8 @@ private fun ProcessStepPill(
 
         AnimatedVisibility(
             visible = expanded && hasExpandable,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = expandVertically(tween(duration)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(duration)) + fadeOut(tween(120)),
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -974,7 +987,8 @@ private fun ProcessStepPill(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { onCopy(item.text) }
+                                        .clickable(enabled = expanded) { onCopy(item.text) }
+                                        .heightIn(min = 48.dp)
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1009,12 +1023,18 @@ private fun PendingApprovalCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             ThetaStatusBadge(label = "需要确认", positive = false)
-            ThetaText(approval.title, role = ThetaTextRole.TITLE_SMALL, fontWeight = FontWeight.SemiBold)
+            ThetaText(
+                approval.title,
+                role = ThetaTextRole.TITLE_SMALL,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.onSurface,
+            )
         }
         if (approval.detail.isNotBlank()) {
             Box(
@@ -1040,7 +1060,7 @@ private fun PendingApprovalCard(
         }
         if (approval.kind == ApprovalKind.CODEX_USER_INPUT) {
             approval.questions.forEach { q ->
-                ThetaText(q.question.ifBlank { q.header }, role = ThetaTextRole.LABEL_MEDIUM)
+                ThetaText(q.question.ifBlank { q.header }, role = ThetaTextRole.LABEL_MEDIUM, color = tokens.onSurface)
                 if (q.options.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1068,17 +1088,20 @@ private fun PendingApprovalCard(
                 ThetaText("提交回答")
             }
         } else {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            PluginActions {
                 approval.options.forEach { opt ->
                     if (opt.id == "accept" || opt.kind.startsWith("allow")) {
-                        ThetaPrimaryButton(onClick = { onRespond(opt.id, emptyMap()) }) {
+                        ThetaPrimaryButton(
+                            onClick = { onRespond(opt.id, emptyMap()) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
                             ThetaText(opt.label, role = ThetaTextRole.LABEL_MEDIUM)
                         }
                     } else {
-                        ThetaSecondaryButton(onClick = { onRespond(opt.id, emptyMap()) }) {
+                        ThetaSecondaryButton(
+                            onClick = { onRespond(opt.id, emptyMap()) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
                             ThetaText(opt.label, role = ThetaTextRole.LABEL_MEDIUM)
                         }
                     }
@@ -1115,6 +1138,7 @@ private fun SessionEmptyWelcome(
         Spacer(Modifier.height(12.dp))
         ThetaText(
             text = if (readOnly) "只读实时追踪中" else "准备就绪",
+            color = tokens.onSurface,
             role = ThetaTextRole.TITLE_LARGE,
             fontWeight = FontWeight.SemiBold,
         )
@@ -1177,7 +1201,6 @@ private fun FloatingComposerDock(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(tokens.composerContainer)
-                .border(0.6.dp, tokens.outlineVariant.copy(alpha = 0.45f), shape)
                 .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1219,10 +1242,11 @@ private fun FloatingComposerDock(
             if (isRunning) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(tokens.errorContainer)
-                        .clickable(onClick = onStop),
+                        .semantics { contentDescription = "停止生成" }
+                        .clickable(role = Role.Button, onClick = onStop),
                     contentAlignment = Alignment.Center,
                 ) {
                     StopSquareIcon(tint = tokens.error, size = 14.dp)
@@ -1231,7 +1255,7 @@ private fun FloatingComposerDock(
 
             if (sending) {
                 Box(
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     ThetaCircularProgress(size = 18.dp, strokeWidth = 2.dp)
@@ -1239,7 +1263,7 @@ private fun FloatingComposerDock(
             } else if (isSteer) {
                 Box(
                     modifier = Modifier
-                        .height(36.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(if (canSend) tokens.primary else tokens.surfaceContainerHigh)
                         .clickable(enabled = canSend, onClick = onSend)
@@ -1256,10 +1280,11 @@ private fun FloatingComposerDock(
             } else {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (canSend) tokens.primary else tokens.surfaceContainerHigh)
-                        .clickable(enabled = canSend, onClick = onSend),
+                        .semantics { contentDescription = "发送" }
+                        .clickable(role = Role.Button, enabled = canSend, onClick = onSend),
                     contentAlignment = Alignment.Center,
                 ) {
                     SendArrowIcon(
