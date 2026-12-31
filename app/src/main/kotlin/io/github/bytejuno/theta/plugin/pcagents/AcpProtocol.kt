@@ -34,7 +34,7 @@ object AcpProtocol {
                     putJsonObject("clientCapabilities") {}
                     putJsonObject("clientInfo") {
                         put("name", "theta-pc-agents")
-                        put("version", "0.2.1")
+                        put("version", "0.3.0")
                     }
                 },
                 timeoutMs = 15_000L,
