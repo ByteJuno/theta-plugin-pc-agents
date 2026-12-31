@@ -1,5 +1,9 @@
 package io.github.bytejuno.theta.plugin.pcagents
 
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import androidx.compose.runtime.mutableStateOf
 import io.github.bytejuno.thetacore.sdk.KeepAliveLease
 import io.github.bytejuno.thetacore.sdk.PluginContext
 import kotlinx.coroutines.CancellationException
@@ -380,33 +384,81 @@ class PcAgentsController(
         return collected
     }
 
-    suspend fun openSession(key: RemoteSessionKey): Result<RemoteSessionDetailState> = runCatching {
-        stopRolloutPolling()
-        currentOpenedKey = key
-        val cfg = getHostConfig(key.hostId) ?: throw IllegalStateException("主机不存在或已删除")
-        val initialSummary = _sessions.value.firstOrNull { it.key == key }
-        val existingApprovals = pendingApprovalsBySession[key]?.values?.toList().orEmpty()
-        _activeSession.value = RemoteSessionDetailState(
-            key = key,
-            hostName = cfg.name,
-            title = initialSummary?.title.orEmpty().ifBlank { "加载中…" },
-            cwd = initialSummary?.cwd.orEmpty(),
-            loading = true,
-            pendingApprovals = existingApprovals,
-        )
+    private val replay = ConcurrentHashMap<RemoteSessionKey, MutableStateFlow<RemoteSessionDetailState>>()
+    private val epochs = java.util.concurrent.atomic.AtomicLong()
+    private val locked = ConcurrentHashMap.newKeySet<RemoteSessionKey>()
+    private val drafts = ConcurrentHashMap<RemoteSessionKey, androidx.compose.runtime.MutableState<String>>()
+    private var justCreated: RemoteSessionKey? = null
+    internal fun draftFor(key: RemoteSessionKey) = drafts.computeIfAbsent(key) { mutableStateOf("") }
+    internal fun markCreated(key: RemoteSessionKey) { justCreated = key }
+    internal fun consumeCreated(key: RemoteSessionKey): Boolean {
+        val match = justCreated == key && _activeSession.value?.key == key
+        justCreated = null
+        return match
+    }
 
-        when (key.engine) {
-            AgentEngineKind.CODEX -> openCodexSession(cfg, key)
-            AgentEngineKind.ACP -> openAcpSession(cfg, key, initialSummary?.cwd.orEmpty().ifBlank { cfg.defaultCwd })
-        }
-    }.onFailure { err ->
-        val cur = _activeSession.value
-        if (cur?.key == key) {
-            _activeSession.value = cur.copy(loading = false, lastError = err.message ?: err.javaClass.simpleName)
+    private fun requireWrite(key: RemoteSessionKey, generation: Long?) {
+        check(!shutdown && (generation == null || epochs.get() == generation) &&
+            getHostConfig(key.hostId)?.enabled == true && key !in locked &&
+            canWritePcSession(_activeSession.value, key, generation)) { "会话已切换、正在加载或为只读" }
+    }
+
+    private fun updateActive(key: RemoteSessionKey, generation: Long? = null,
+        change: (RemoteSessionDetailState) -> RemoteSessionDetailState) {
+        _activeSession.update { state ->
+            if (state != null && state.key == key && (generation == null || state.generation == generation))
+                change(state) else state
         }
     }
 
-    private suspend fun openCodexSession(cfg: PcHostConfig, key: RemoteSessionKey): RemoteSessionDetailState {
+    private suspend fun checkOwner(generation: Long) {
+        currentCoroutineContext().ensureActive()
+        if (shutdown || epochs.get() != generation) throw CancellationException("已切换会话")
+    }
+
+    @Synchronized
+    private fun publish(state: RemoteSessionDetailState, generation: Long) {
+        if (shutdown || epochs.get() != generation) throw CancellationException("已切换会话")
+        currentOpenedKey = state.key
+        _activeSession.value = state.copy(generation = generation)
+    }
+
+    @Synchronized
+    private fun beginSelection(): Long {
+        stopRolloutPolling()
+        return epochs.incrementAndGet()
+    }
+
+    suspend fun openSession(key: RemoteSessionKey): Result<RemoteSessionDetailState> {
+        val generation = beginSelection()
+        return runCatching {
+            val cfg = getHostConfig(key.hostId)
+            publish(RemoteSessionDetailState(key, loading = true, desktopReadOnly = true), generation)
+            check(cfg?.enabled == true) { "主机不存在、已停用或已删除" }
+            val initialSummary = _sessions.value.firstOrNull { it.key == key }
+            val existingApprovals = pendingApprovalsBySession[key]?.values?.toList().orEmpty()
+            publish(RemoteSessionDetailState(
+                key = key,
+                hostName = cfg.name,
+                title = initialSummary?.title.orEmpty().ifBlank { "加载中…" },
+                cwd = initialSummary?.cwd.orEmpty(),
+                loading = true,
+                pendingApprovals = existingApprovals,
+                desktopReadOnly = key in locked,
+            ), generation)
+
+            when (key.engine) {
+                AgentEngineKind.CODEX -> openCodexSession(cfg, key, generation)
+                AgentEngineKind.ACP -> openAcpSession(cfg, key, generation, initialSummary?.cwd.orEmpty().ifBlank { cfg.defaultCwd })
+            }
+        }.onFailure { err ->
+            updateActive(key, generation) {
+                it.copy(loading = false, desktopReadOnly = true, lastError = err.message ?: err.javaClass.simpleName)
+            }
+        }
+    }
+
+    private suspend fun openCodexSession(cfg: PcHostConfig, key: RemoteSessionKey, generation: Long): RemoteSessionDetailState {
         val client = ensureCodexClient(cfg)
         val models = runCatching { CodexProtocol.listModels(client.ws) }.getOrDefault(emptyList())
         val readRes = CodexProtocol.readThread(client.ws, key.sessionId, includeTurns = true)
@@ -420,15 +472,17 @@ class PcAgentsController(
         val model = thread["model"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val effort = thread["reasoningEffort"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
+        checkOwner(generation)
+        check(thread["id"]?.jsonPrimitive?.contentOrNull?.let { it == key.sessionId } != false)
         var readOnly = false
         var lockReason = ""
-        runCatching { CodexProtocol.resumeThread(client.ws, key.sessionId) }
-            .onFailure { err ->
-                if (CodexProtocol.isActiveWriterConflict(err.message)) {
-                    readOnly = true
-                    lockReason = "Codex 桌面端正在占用此会话写锁，已切换为只读实时追踪"
-                }
-            }
+        try {
+            CodexProtocol.resumeThread(client.ws, key.sessionId)
+        } catch (err: JsonRpcException) {
+            if (!CodexProtocol.isActiveWriterConflict(err.message)) throw err
+            readOnly = true
+            lockReason = "Codex 桌面端正在占用此会话写锁，已切换为只读实时追踪"
+        }
 
         val state = RemoteSessionDetailState(
             key = key,
@@ -447,17 +501,22 @@ class PcAgentsController(
             activeEffort = effort,
             statusNotice = if (readOnly) lockReason else null,
         )
-        _activeSession.value = state
-        if (readOnly && cfg.connectionMode == HostConnectionMode.BRIDGE) {
-            startRolloutPolling(cfg, key)
+        checkOwner(generation)
+        synchronized(this) {
+            publish(state, generation)
+            if (readOnly) locked.add(key) else locked.remove(key)
+            if (readOnly && cfg.connectionMode == HostConnectionMode.BRIDGE) {
+                startRolloutPolling(cfg, key, generation)
+            }
         }
         syncKeepAlive()
-        return state
+        return state.copy(generation = generation)
     }
 
     private suspend fun openAcpSession(
         cfg: PcHostConfig,
         key: RemoteSessionKey,
+        generation: Long,
         cwdHint: String,
     ): RemoteSessionDetailState {
         val client = ensureAcpClient(cfg, key.profileId)
@@ -465,7 +524,7 @@ class PcAgentsController(
         val targetCwd = cwdHint.ifBlank { hostInfos[cfg.id]?.defaultRoots?.firstOrNull().orEmpty() }
 
         // Clear local buffer BEFORE session/load so synchronous replay notifications rebuild clean history.
-        _activeSession.value = _activeSession.value?.copy(items = emptyList(), loading = true, lastError = null)
+        checkOwner(generation)
         val res = if (caps?.loadSession == true) {
             AcpProtocol.loadSession(client.ws, key.sessionId, targetCwd)
         } else {
@@ -473,8 +532,8 @@ class PcAgentsController(
         }
         val (activeModel, models) = AcpProtocol.parseModelsFromSessionResult(res)
         val (activeMode, modes) = AcpProtocol.parseModesFromSessionResult(res)
-        val cur = _activeSession.value
-        val finalState = (cur?.takeIf { it.key == key } ?: RemoteSessionDetailState(key = key, hostName = cfg.name)).copy(
+        checkOwner(generation)
+        updateActive(key, generation) { state -> state.copy(
             hostName = cfg.name,
             cwd = targetCwd,
             loading = false,
@@ -484,10 +543,10 @@ class PcAgentsController(
             activeModeId = activeMode,
             pendingApprovals = pendingApprovalsBySession[key]?.values?.toList().orEmpty(),
             lastError = null,
-        )
-        _activeSession.value = finalState
+        ) }
         syncKeepAlive()
-        return finalState
+        return _activeSession.value?.takeIf { it.generation == generation }
+            ?: throw CancellationException("已切换会话")
     }
 
     suspend fun createSession(
@@ -498,12 +557,23 @@ class PcAgentsController(
         model: String? = null,
         effort: String? = null,
         initialPrompt: String = "",
+        foreground: Boolean = true,
     ): Result<RemoteSessionKey> = runCatching {
         val cfg = getHostConfig(hostId) ?: throw IllegalStateException("未找到主机配置")
         val targetCwd = cwd.trim().ifBlank { cfg.defaultCwd.trim() }
             .ifBlank { hostInfos[cfg.id]?.defaultRoots?.firstOrNull().orEmpty() }
         require(targetCwd.isNotBlank()) { "请选择或填写 Windows 工作目录" }
 
+        val generation = if (foreground) beginSelection() else null
+        suspend fun created(state: RemoteSessionDetailState) {
+            if (generation != null) {
+                checkOwner(generation)
+                publish(state, generation)
+            }
+            if (initialPrompt.isNotBlank()) {
+                sendMessage(state.key, initialPrompt, generation = generation, background = state).getOrThrow()
+            }
+        }
         val key = when (engine) {
             AgentEngineKind.CODEX -> {
                 val client = ensureCodexClient(cfg)
@@ -514,8 +584,7 @@ class PcAgentsController(
                 val k = RemoteSessionKey(cfg.id, AgentEngineKind.CODEX, "codex", threadId)
                 val title = initialPrompt.trim().lineSequence().firstOrNull()?.take(72)?.ifBlank { "新 Codex 会话" } ?: "新 Codex 会话"
                 val models = runCatching { CodexProtocol.listModels(client.ws) }.getOrDefault(emptyList())
-                currentOpenedKey = k
-                _activeSession.value = RemoteSessionDetailState(
+                created(RemoteSessionDetailState(
                     key = k,
                     hostName = cfg.name,
                     title = title,
@@ -523,10 +592,7 @@ class PcAgentsController(
                     availableModels = models,
                     activeModelId = model.orEmpty().ifBlank { res["model"]?.jsonPrimitive?.contentOrNull.orEmpty() },
                     activeEffort = effort.orEmpty(),
-                )
-                if (initialPrompt.isNotBlank()) {
-                    sendMessage(k, initialPrompt).getOrThrow()
-                }
+                ))
                 k
             }
             AgentEngineKind.ACP -> {
@@ -538,26 +604,20 @@ class PcAgentsController(
                 val (activeModel, models) = AcpProtocol.parseModelsFromSessionResult(res)
                 val (activeMode, modes) = AcpProtocol.parseModesFromSessionResult(res)
                 val k = RemoteSessionKey(cfg.id, AgentEngineKind.ACP, pid, sid)
-                currentOpenedKey = k
-                _activeSession.value = RemoteSessionDetailState(
+                if (generation != null) checkOwner(generation)
+                val chosen = if (!model.isNullOrBlank() && model != activeModel) {
+                    runCatching { AcpProtocol.setModel(client.ws, sid, model); model }.getOrDefault(activeModel)
+                } else activeModel
+                created(RemoteSessionDetailState(
                     key = k,
                     hostName = cfg.name,
                     title = initialPrompt.trim().lineSequence().firstOrNull()?.take(72)?.ifBlank { "新 $pid 会话" } ?: "新 $pid 会话",
                     cwd = targetCwd,
                     availableModels = models,
-                    activeModelId = activeModel,
+                    activeModelId = chosen,
                     availableModes = modes,
                     activeModeId = activeMode,
-                )
-                if (!model.isNullOrBlank() && model != activeModel) {
-                    runCatching { AcpProtocol.setModel(client.ws, sid, model) }
-                        .onSuccess {
-                            _activeSession.value = _activeSession.value?.copy(activeModelId = model)
-                        }
-                }
-                if (initialPrompt.isNotBlank()) {
-                    sendMessage(k, initialPrompt).getOrThrow()
-                }
+                ))
                 k
             }
         }
@@ -569,26 +629,27 @@ class PcAgentsController(
         key: RemoteSessionKey,
         rawText: String,
         preferSteer: Boolean = true,
+        generation: Long? = null,
+        restoreDraft: Boolean = false,
+        background: RemoteSessionDetailState? = null,
     ): Result<Unit> = runCatching {
         val text = rawText.trim()
         require(text.isNotEmpty()) { "消息不能为空" }
         val cfg = getHostConfig(key.hostId) ?: throw IllegalStateException("未找到主机配置")
-        val cur = _activeSession.value?.takeIf { it.key == key }
-        if (cur?.desktopReadOnly == true) {
-            throw IllegalStateException("此会话正被 Codex 桌面端占用，当前为只读追踪模式")
-        }
+        requireWrite(key, generation)
+        val cur = _activeSession.value?.takeIf { it.key == key } ?: background?.takeIf { it.key == key }
+        check(cur?.desktopReadOnly != true) { "当前会话为只读追踪模式" }
 
         when (key.engine) {
             AgentEngineKind.CODEX -> {
                 val client = ensureCodexClient(cfg)
-                if (cur != null) {
-                    _activeSession.value = cur.copy(sending = true, lastError = null)
-                }
+                requireWrite(key, generation)
+                updateActive(key, generation) { it.copy(sending = true, lastError = null) }
                 try {
                     val activeTurnId = cur?.activeTurnId
                     if (preferSteer && cur?.isRunning == true && !activeTurnId.isNullOrBlank()) {
                         CodexProtocol.steerTurn(client.ws, key.sessionId, activeTurnId, text)
-                        appendNoticeIfActive(key, "已发送运行中插话")
+                        updateActive(key, generation) { it.copy(statusNotice = "已发送运行中插话") }
                     } else {
                         val resp = try {
                             CodexProtocol.startTurn(
@@ -601,12 +662,11 @@ class PcAgentsController(
                         } catch (e: JsonRpcException) {
                             val msg = e.message.lowercase()
                             when {
-                                CodexProtocol.isActiveWriterConflict(e.message) -> {
-                                    transitionToReadOnly(cfg, key, "桌面端正在运行此会话，已自动切换为只读追踪")
-                                    throw IllegalStateException("Codex 桌面端正在占用此会话，已切换为只读追踪")
-                                }
+                                CodexProtocol.isActiveWriterConflict(e.message) -> throw e
                                 msg.contains("not loaded") || msg.contains("not found") -> {
+                                    requireWrite(key, generation)
                                     CodexProtocol.resumeThread(client.ws, key.sessionId)
+                                    requireWrite(key, generation)
                                     CodexProtocol.startTurn(
                                         client = client.ws,
                                         threadId = key.sessionId,
@@ -619,24 +679,34 @@ class PcAgentsController(
                             }
                         }
                         val turnId = (resp["turn"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
-                        _activeSession.value?.takeIf { it.key == key }?.let { st ->
-                            _activeSession.value = st.copy(
+                        updateActive(key, generation) { st ->
+                            st.copy(
                                 sending = false,
                                 isRunning = true,
                                 activeTurnId = turnId ?: st.activeTurnId,
                             )
                         }
                     }
+                } catch (failure: JsonRpcException) {
+                    if (CodexProtocol.isActiveWriterConflict(failure.message)) {
+                        transitionToReadOnly(cfg, key, generation, "桌面端正在运行此会话，已自动切换为只读追踪")
+                    }
+                    throw failure
                 } finally {
-                    _activeSession.value?.takeIf { it.key == key }?.let { st ->
-                        if (st.sending) _activeSession.value = st.copy(sending = false)
+                    updateActive(key, generation) { st ->
+                        st.copy(sending = false)
                     }
                 }
             }
             AgentEngineKind.ACP -> {
                 val client = ensureAcpClient(cfg, key.profileId)
-                _activeSession.value?.takeIf { it.key == key }?.let { st ->
-                    _activeSession.value = st.copy(
+                currentCoroutineContext().ensureActive()
+                requireWrite(key, generation)
+                // A prompt response is the end of the whole turn. Only clear the editor after
+                // enqueue succeeds, then allow approvals and cancellation while awaiting it.
+                val awaitReply = AcpProtocol.enqueuePrompt(client.ws, key.sessionId, text)
+                updateActive(key, generation) { st ->
+                    st.copy(
                         items = st.items + RemoteMessageItem("local-user-${UUID.randomUUID()}", RemoteItemKind.USER, text),
                         isRunning = true,
                         sending = false,
@@ -644,11 +714,15 @@ class PcAgentsController(
                     )
                 }
                 syncKeepAlive()
-                ctx.scope.launch(Dispatchers.IO) {
-                    runCatching { AcpProtocol.prompt(client.ws, key.sessionId, text) }
+                ctx.scope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    runCatching { awaitReply() }
                         .onFailure { err ->
-                            _activeSession.value?.takeIf { it.key == key }?.let { st ->
-                                _activeSession.value = st.copy(
+                            if (restoreDraft && !shutdown && getHostConfig(key.hostId) == cfg) withContext(Dispatchers.Main) {
+                                val saved = draftFor(key)
+                                if (saved.value.isBlank()) saved.value = rawText
+                            }
+                            updateActive(key, generation) { st ->
+                                st.copy(
                                     isRunning = false,
                                     lastError = err.message ?: err.javaClass.simpleName,
                                 )
@@ -656,8 +730,8 @@ class PcAgentsController(
                         }
                         .onSuccess { res ->
                             val stopReason = res["stopReason"]?.jsonPrimitive?.contentOrNull
-                            _activeSession.value?.takeIf { it.key == key }?.let { st ->
-                                _activeSession.value = st.copy(
+                            updateActive(key, generation) { st ->
+                                st.copy(
                                     isRunning = false,
                                     statusNotice = stopReason?.let { "完成 ($it)" },
                                 )
@@ -670,20 +744,23 @@ class PcAgentsController(
         syncKeepAlive()
     }
 
-    suspend fun interruptSession(key: RemoteSessionKey): Result<Unit> = runCatching {
+    suspend fun interruptSession(key: RemoteSessionKey, generation: Long? = null): Result<Unit> = runCatching {
+        requireWrite(key, generation)
         val cfg = getHostConfig(key.hostId) ?: throw IllegalStateException("未找到主机配置")
         when (key.engine) {
             AgentEngineKind.CODEX -> {
                 val client = ensureCodexClient(cfg)
+                requireWrite(key, generation)
                 val turnId = _activeSession.value?.takeIf { it.key == key }?.activeTurnId
                     ?: throw IllegalStateException("当前没有运行中的 Turn")
                 CodexProtocol.interruptTurn(client.ws, key.sessionId, turnId)
             }
             AgentEngineKind.ACP -> {
                 val client = ensureAcpClient(cfg, key.profileId)
-                AcpProtocol.cancel(client.ws, key.sessionId)
-                _activeSession.value?.takeIf { it.key == key }?.let { st ->
-                    _activeSession.value = st.copy(isRunning = false, statusNotice = "已发送中断指令")
+                requireWrite(key, generation)
+                check(AcpProtocol.cancel(client.ws, key.sessionId))
+                updateActive(key, generation) { st ->
+                    st.copy(isRunning = false, statusNotice = "已发送中断指令")
                 }
             }
         }
@@ -695,7 +772,10 @@ class PcAgentsController(
         requestIdKey: String,
         optionId: String,
         answers: Map<String, String> = emptyMap(),
+        expected: PendingApproval? = null,
+        generation: Long? = null,
     ): Result<Unit> = runCatching {
+        requireWrite(key, generation)
         val cfg = getHostConfig(key.hostId) ?: throw IllegalStateException("未找到主机配置")
         val approval = pendingApprovalsBySession[key]?.get(requestIdKey)
             ?: throw IllegalStateException("该审批请求已过期或已处理")
@@ -708,67 +788,106 @@ class PcAgentsController(
             AgentEngineKind.CODEX -> ensureCodexClient(cfg)
             AgentEngineKind.ACP -> ensureAcpClient(cfg, key.profileId)
         }
-        val ok = client.ws.respond(rawId, payload)
-        if (!ok) throw IOException("WebSocket 未就绪，无法发送审批结果")
-        pendingApprovalsBySession[key]?.remove(requestIdKey)
-        if (pendingApprovalsBySession[key]?.isEmpty() == true) {
-            pendingApprovalsBySession.remove(key)
+        requireWrite(key, generation)
+        val pending = checkNotNull(pendingApprovalsBySession[key])
+        synchronized(pending) {
+            check((expected == null || expected === approval) && pending[requestIdKey] === approval)
+            if (!client.ws.respond(rawId, payload)) throw IOException("WebSocket 未就绪，无法发送审批结果")
+            pending.remove(requestIdKey, approval)
         }
-        _activeSession.value?.takeIf { it.key == key }?.let { st ->
-            _activeSession.value = st.copy(
-                pendingApprovals = st.pendingApprovals.filterNot { it.requestIdKey == requestIdKey },
+        updateActive(key, generation) { st ->
+            st.copy(
+                pendingApprovals = st.pendingApprovals.filterNot { it === approval },
             )
         }
         syncKeepAlive()
     }
 
-    suspend fun selectModel(key: RemoteSessionKey, modelId: String, effort: String? = null): Result<Unit> = runCatching {
+    suspend fun selectModel(key: RemoteSessionKey, modelId: String, effort: String? = null, generation: Long? = null): Result<Unit> = runCatching {
+        requireWrite(key, generation)
         val cfg = getHostConfig(key.hostId) ?: throw IllegalStateException("未找到主机配置")
         when (key.engine) {
             AgentEngineKind.CODEX -> {
-                _activeSession.value?.takeIf { it.key == key }?.let { st ->
-                    _activeSession.value = st.copy(activeModelId = modelId, activeEffort = effort ?: st.activeEffort)
+                updateActive(key, generation) { st ->
+                    st.copy(activeModelId = modelId, activeEffort = effort ?: st.activeEffort)
                 }
             }
             AgentEngineKind.ACP -> {
                 val client = ensureAcpClient(cfg, key.profileId)
+                requireWrite(key, generation)
                 AcpProtocol.setModel(client.ws, key.sessionId, modelId)
-                _activeSession.value?.takeIf { it.key == key }?.let { st ->
-                    _activeSession.value = st.copy(activeModelId = modelId)
+                updateActive(key, generation) { st ->
+                    st.copy(activeModelId = modelId)
                 }
             }
         }
     }
 
+    /** Tool reads must never select a chat, steal the desktop write lock or reset its poller. */
     suspend fun readSessionSnapshot(key: RemoteSessionKey): Result<RemoteSessionDetailState> = runCatching {
-        openSession(key).getOrThrow()
-    }
-
-    private fun transitionToReadOnly(cfg: PcHostConfig, key: RemoteSessionKey, reason: String) {
-        _activeSession.value?.takeIf { it.key == key }?.let { st ->
-            _activeSession.value = st.copy(desktopReadOnly = true, desktopLockReason = reason, statusNotice = reason)
+        _activeSession.value?.takeIf { it.key == key }?.let {
+            check(!it.loading) { "此会话正在同步" }
+            return@runCatching it
         }
-        if (cfg.connectionMode == HostConnectionMode.BRIDGE) startRolloutPolling(cfg, key)
+        val cfg = checkNotNull(getHostConfig(key.hostId)?.takeIf { it.enabled })
+        val summary = _sessions.value.firstOrNull { it.key == key }
+        val state = RemoteSessionDetailState(key, cfg.name, summary?.title.orEmpty(),
+            summary?.cwd.orEmpty().ifBlank { cfg.defaultCwd }, desktopReadOnly = key in locked,
+            pendingApprovals = pendingApprovalsBySession[key]?.values?.toList().orEmpty())
+        when (key.engine) {
+            AgentEngineKind.CODEX -> {
+                val response = CodexProtocol.readThread(ensureCodexClient(cfg).ws, key.sessionId, includeTurns = true)
+                val thread = response["thread"] as? JsonObject ?: response
+                check(thread["id"]?.jsonPrimitive?.contentOrNull?.let { it == key.sessionId } != false)
+                val turn = CodexProtocol.extractActiveTurnId(thread)
+                state.copy(title = thread["name"]?.jsonPrimitive?.contentOrNull ?: state.title,
+                    items = CodexProtocol.extractThreadItems(thread), activeTurnId = turn, isRunning = turn != null,
+                    activeModelId = thread["model"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            }
+            AgentEngineKind.ACP -> {
+                val client = ensureAcpClient(cfg, key.profileId)
+                val buffer = MutableStateFlow(state)
+                check(replay.putIfAbsent(key, buffer) == null) { "此会话正在同步" }
+                try {
+                    if (client.acpCaps?.loadSession == true) AcpProtocol.loadSession(client.ws, key.sessionId, state.cwd)
+                    else AcpProtocol.resumeSession(client.ws, key.sessionId, state.cwd)
+                    buffer.value
+                } finally {
+                    replay.remove(key, buffer)
+                }
+            }
+        }
     }
 
-    private fun startRolloutPolling(cfg: PcHostConfig, key: RemoteSessionKey) {
+    @Synchronized
+    private fun transitionToReadOnly(cfg: PcHostConfig, key: RemoteSessionKey, generation: Long?, reason: String) {
+        val current = _activeSession.value
+        if (generation != null && current?.generation != generation) return
+        locked.add(key)
+        if (current?.key != key) return
+        updateActive(key, generation) { it.copy(desktopReadOnly = true, desktopLockReason = reason, statusNotice = reason) }
+        if (cfg.connectionMode == HostConnectionMode.BRIDGE) startRolloutPolling(cfg, key, current.generation)
+    }
+
+    private fun startRolloutPolling(cfg: PcHostConfig, key: RemoteSessionKey, generation: Long) {
         stopRolloutPolling()
         val token = getHostToken(cfg.id)
         rolloutPollJob = ctx.scope.launch(Dispatchers.IO) {
             var afterLine = _activeSession.value?.takeIf { it.key == key }?.rolloutLinesRead ?: 0
-            while (isActive && currentOpenedKey == key && !shutdown) {
+            while (isActive && currentOpenedKey == key && epochs.get() == generation && !shutdown) {
                 try {
                     val chunk = bridgeHttp.readCodexRollout(cfg.baseUrl, token, key.sessionId, afterLine)
+                    checkOwner(generation)
                     if (chunk.found && chunk.lines.isNotEmpty()) {
                         val parsed = CodexProtocol.parseRolloutLines(chunk.lines, afterLine)
                         afterLine += chunk.lines.size
-                        _activeSession.value?.takeIf { it.key == key }?.let { st ->
+                        updateActive(key, generation) { st ->
                             val merged = if (st.rolloutLinesRead == 0 && st.items.isNotEmpty() && parsed.isEmpty()) {
                                 st.items
                             } else {
                                 st.items + parsed
                             }
-                            _activeSession.value = st.copy(
+                            st.copy(
                                 items = merged.takeLast(200),
                                 rolloutLinesRead = afterLine,
                             )
@@ -778,12 +897,16 @@ class PcAgentsController(
                     if (afterLine > 0) {
                         val unlocked = runCatching {
                             val client = ensureCodexClient(cfg)
+                            checkOwner(generation)
                             CodexProtocol.resumeThread(client.ws, key.sessionId)
                             true
                         }.getOrDefault(false)
                         if (unlocked) {
-                            _activeSession.value?.takeIf { it.key == key }?.let { st ->
-                                _activeSession.value = st.copy(
+                            synchronized(this@PcAgentsController) {
+                                if (epochs.get() == generation) locked.remove(key)
+                            }
+                            updateActive(key, generation) { st ->
+                                st.copy(
                                     desktopReadOnly = false,
                                     desktopLockReason = "",
                                     statusNotice = "桌面端已释放写锁，可直接续聊",
@@ -850,19 +973,22 @@ class PcAgentsController(
                 }
                 rebuildHostStatuses()
             },
-            onDisconnected = { holder.initialized = false },
+            onDisconnected = {
+                holder.initialized = false
+                if (codexClients[cfg.id] === holder) dropRequests(cfg.id, AgentEngineKind.CODEX, "codex")
+            },
         )
         holder = ManagedClient(ws)
         holder.detachCallbacks += ws.addNotificationListener { note ->
-            val active = _activeSession.value
-            if (active != null && active.key.hostId == cfg.id && active.key.engine == AgentEngineKind.CODEX) {
-                _activeSession.value = CodexProtocol.applyNotification(active, note)
-            }
-            if (note.method == "serverRequest/resolved") {
-                val rid = note.params["requestId"]?.let(JsonRpcWebSocketClient::idKey)
-                if (rid != null) {
-                    pendingApprovalsBySession.values.forEach { it.remove(rid) }
-                    syncKeepAlive()
+            val thread = note.params["threadId"]?.jsonPrimitive?.contentOrNull
+            if (thread != null) {
+                val key = RemoteSessionKey(cfg.id, AgentEngineKind.CODEX, "codex", thread)
+                updateActive(key) { CodexProtocol.applyNotification(it, note) }
+                if (note.method == "serverRequest/resolved") {
+                    note.params["requestId"]?.let(JsonRpcWebSocketClient::idKey)?.let { rid ->
+                        pendingApprovalsBySession[key]?.remove(rid)
+                        syncKeepAlive()
+                    }
                 }
             }
             if (note.method == "turn/started" || note.method == "turn/completed") {
@@ -873,9 +999,9 @@ class PcAgentsController(
             val approval = CodexProtocol.parseApprovalRequest(req) ?: return@addServerRequestListener
             val key = RemoteSessionKey(cfg.id, AgentEngineKind.CODEX, "codex", approval.threadId)
             pendingApprovalsBySession.computeIfAbsent(key) { ConcurrentHashMap() }[approval.requestIdKey] = approval
-            _activeSession.value?.takeIf { it.key == key }?.let { st ->
+            updateActive(key) { st ->
                 val list = st.pendingApprovals.filterNot { it.requestIdKey == approval.requestIdKey } + approval
-                _activeSession.value = st.copy(pendingApprovals = list)
+                st.copy(pendingApprovals = list)
             }
             rebuildHostStatuses()
             syncKeepAlive()
@@ -926,24 +1052,25 @@ class PcAgentsController(
                 }
                 rebuildHostStatuses()
             },
-            onDisconnected = { holder.initialized = false },
+            onDisconnected = {
+                holder.initialized = false
+                if (acpClients["${cfg.id}|$profileId"] === holder) dropRequests(cfg.id, AgentEngineKind.ACP, profileId)
+            },
         )
         holder = ManagedClient(ws)
         holder.detachCallbacks += ws.addNotificationListener { note ->
-            val active = _activeSession.value
-            if (active != null && active.key.hostId == cfg.id &&
-                active.key.engine == AgentEngineKind.ACP && active.key.profileId == profileId
-            ) {
-                _activeSession.value = AcpProtocol.applySessionUpdate(active, note)
-            }
+            val id = note.params["sessionId"]?.jsonPrimitive?.contentOrNull ?: return@addNotificationListener
+            val key = RemoteSessionKey(cfg.id, AgentEngineKind.ACP, profileId, id)
+            replay[key]?.update { AcpProtocol.applySessionUpdate(it, note) }
+            updateActive(key) { AcpProtocol.applySessionUpdate(it, note) }
         }
         holder.detachCallbacks += ws.addServerRequestListener { req ->
             val approval = AcpProtocol.parsePermissionRequest(req) ?: return@addServerRequestListener
             val key = RemoteSessionKey(cfg.id, AgentEngineKind.ACP, profileId, approval.threadId)
             pendingApprovalsBySession.computeIfAbsent(key) { ConcurrentHashMap() }[approval.requestIdKey] = approval
-            _activeSession.value?.takeIf { it.key == key }?.let { st ->
+            updateActive(key) { st ->
                 val list = st.pendingApprovals.filterNot { it.requestIdKey == approval.requestIdKey } + approval
-                _activeSession.value = st.copy(pendingApprovals = list)
+                st.copy(pendingApprovals = list)
             }
             rebuildHostStatuses()
             syncKeepAlive()
@@ -975,9 +1102,12 @@ class PcAgentsController(
         return out
     }
 
-    private fun appendNoticeIfActive(key: RemoteSessionKey, notice: String) {
-        _activeSession.value?.takeIf { it.key == key }?.let { st ->
-            _activeSession.value = st.copy(statusNotice = notice)
+    private fun dropRequests(hostId: String, engine: AgentEngineKind, profileId: String) {
+        pendingApprovalsBySession.keys.filter {
+            it.hostId == hostId && it.engine == engine && it.profileId == profileId
+        }.forEach { key ->
+            pendingApprovalsBySession.remove(key)
+            updateActive(key) { it.copy(pendingApprovals = emptyList()) }
         }
     }
 
@@ -1036,16 +1166,28 @@ class PcAgentsController(
         }
     }
 
+    @Synchronized
     private fun resetHostConnections(hostId: String) {
         codexClients.remove(hostId)?.close()
         val acpKeys = acpClients.keys.filter { it.startsWith("$hostId|") }
         acpKeys.forEach { acpClients.remove(it)?.close() }
-        if (currentOpenedKey?.hostId == hostId) stopRolloutPolling()
+        pendingApprovalsBySession.keys.removeAll { it.hostId == hostId }
+        drafts.keys.removeAll { it.hostId == hostId }
+        locked.removeAll { it.hostId == hostId }
+        if (currentOpenedKey?.hostId == hostId) {
+            beginSelection()
+            _activeSession.value = null
+        }
     }
 
     fun shutdownForDisable() {
         shutdown = true
-        stopRolloutPolling()
+        beginSelection()
+        drafts.clear()
+        locked.clear()
+        replay.clear()
+        pendingApprovalsBySession.clear()
+        _activeSession.value = null
         codexClients.values.forEach { it.close() }
         codexClients.clear()
         acpClients.values.forEach { it.close() }
@@ -1053,4 +1195,10 @@ class PcAgentsController(
         keepAliveLease?.release()
         keepAliveLease = null
     }
+}
+
+// Null generation is reserved for explicit background tool calls. A known lock still wins.
+internal fun canWritePcSession(state: RemoteSessionDetailState?, key: RemoteSessionKey, generation: Long?): Boolean {
+    if (generation != null && (state?.key != key || state.generation != generation)) return false
+    return state?.key != key || (!state.desktopReadOnly && !state.loading)
 }

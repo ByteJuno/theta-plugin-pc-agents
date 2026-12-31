@@ -111,11 +111,11 @@ object AcpProtocol {
         timeoutMs = 20_000L,
     )
 
-    suspend fun prompt(
+    internal fun enqueuePrompt(
         client: JsonRpcWebSocketClient,
         sessionId: String,
         text: String,
-    ): JsonObject = client.request(
+    ): suspend () -> JsonObject = client.enqueue(
         method = "session/prompt",
         params = buildJsonObject {
             put("sessionId", sessionId)
@@ -219,7 +219,7 @@ object AcpProtocol {
     fun applySessionUpdate(state: RemoteSessionDetailState, note: JsonRpcNotification): RemoteSessionDetailState {
         if (note.method != "session/update") return state
         val sid = note.params["sessionId"]?.jsonPrimitive?.contentOrNull
-        if (sid != null && sid != state.key.sessionId) return state
+        if (sid != state.key.sessionId) return state
         val update = note.params["update"] as? JsonObject ?: return state
         val kind = update["sessionUpdate"]?.jsonPrimitive?.contentOrNull ?: return state
 

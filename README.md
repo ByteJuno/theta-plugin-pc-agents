@@ -2,6 +2,12 @@
 
 面向 **Theta**（SDK API Level 2）的 **Codex & Antigravity** 远程操控插件。无需部署 HAPI 或云端中转，支持**自动借道 PC Bridge TLS 1.3 加密隧道（Windows 零开端口）**、**Tailscale 直连**以及 **Codex 原生 WebSocket 直连**三种连接方式。
 
+## Theta 原生聊天
+
+从侧栏选择电脑会话，或在「全部会话」「新建电脑会话」中进入会话。消息、思考、工具、输入和审批使用 Theta 的原生界面。右栏保留本回合 Diff、全部会话与桌面视图，模型及推理强度从标题或输入区选择。Codex 桌面写锁生效时只能追踪和阅读。不同主机、引擎、配置及会话的草稿分别保存在插件进程内。
+
+开发构建需要先在提供 `RemoteSessionProvider` 的 Theta 仓库执行 `./gradlew :sdk:publishToMavenLocal`。使用相同的 Maven 本地目录构建两个仓库。
+
 ## 核心能力
 
 - **双引擎官方原生协议**：
@@ -40,7 +46,7 @@ powershell -ExecutionPolicy Bypass -File .\windows\install-windows.ps1 -ViaPcBri
 ```
 
 - 默认 ADB 序列号为 `127.0.0.1:18583`；若自定义了端口，追加 `-PcBridgeSerial 127.0.0.1:<端口>`。
-- 脚本会自动跳过防火墙配置、注册开机登录任务 `ThetaPcAgentsBridge`（如需跳过可加 `-SkipAutostart`），并在终端输出一行 **`theta-pc://pair?...`** 配对链接（地址为 `http://127.0.0.1:4590`）。
+- 脚本会自动跳过防火墙配置、注册开机登录任务 `ThetaPcAgentsBridge`（如需跳过可加 `-SkipAutostart`），并在终端显示二维码（地址为 `http://127.0.0.1:4590`）。
 
 ### 方案 B：Tailscale 直连（不依赖 ADB）
 
@@ -48,7 +54,7 @@ powershell -ExecutionPolicy Bypass -File .\windows\install-windows.ps1 -ViaPcBri
 powershell -ExecutionPolicy Bypass -File .\windows\install-windows.ps1 -StartNow
 ```
 
-- 脚本会自动探测本机 Tailscale IPv4、添加仅放行 `100.64.0.0/10` 的 Windows 防火墙规则并注册开机任务；输出 `http://<Tailscale_IP>:4590` 的 `theta-pc://pair?...` 配对链接。
+- 脚本会自动探测本机 Tailscale IPv4、添加仅放行 `100.64.0.0/10` 的 Windows 防火墙规则并注册开机任务，在终端显示指向 `http://<Tailscale_IP>:4590` 的二维码。
 - 如需局域网访问，可追加 `-AllowLan`；如需轮换 Token，可追加 `-RotateToken`。
 
 ### 方案 C：Codex 原生 WS 直连（零脚本，仅控 Codex）
@@ -62,7 +68,7 @@ codex app-server --listen ws://0.0.0.0:4500 --ws-auth capability-token --ws-toke
 ### 手机端配对
 
 1. 在 Theta 插件市场安装 **PC Agents (Codex & Antigravity)** 并启用。
-2. 打开 **设置 → PC Agents**，在 **快速配对** 中粘贴终端打印的 `theta-pc://pair?...` 链接，点击 **一键导入配对**。
+2. 打开 **设置 → PC Agents → 扫码连接**，扫 Windows 安装脚本显示的二维码，核对主机和端口后确认。借道 PC Bridge 时先配好桥接，PC Agents 会使用回环地址和独立的授权。无相机或终端无法完整显示时，安装脚本加 `-ShowPairingLink`，在 Theta 选择「粘贴配对码」输入完整的 `theta-pc://pair?...` 链接。直连 Codex WebSocket 可用「手动添加」。
 3. 点击主机条目 → **测试诊断**，确认 `PC Bridge 隧道 ✓`（如使用方案 A）、`Codex ✓`、`Antigravity ✓`。
 
 > 安全提示：配对串内含可复用 Bearer Token，请勿截图公开。所有 Token 仅存入 Theta 的 `AndroidKeyStore` 加密区，不会写入明文偏好或日志。

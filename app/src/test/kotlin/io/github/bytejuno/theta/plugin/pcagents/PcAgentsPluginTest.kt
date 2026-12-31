@@ -1,5 +1,8 @@
 package io.github.bytejuno.theta.plugin.pcagents
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.atomic.AtomicBoolean
 import android.content.Context
 import io.github.bytejuno.theta.plugin.pcagents.ui.MarkdownBlock
 import io.github.bytejuno.theta.plugin.pcagents.ui.parseMarkdownBlocks
@@ -64,6 +67,10 @@ class PcAgentsPluginTest {
         val payload = """{"name":"Workstation","url":"http://100.99.88.77:4590","token":"tok123","defaultCwd":"D:\\Code"}"""
         val b64 = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray(Charsets.UTF_8))
         val parsed = PcAgentsConfig.parsePairingUri("theta-pc://pair?v=1&data=$b64")
+        assertNull(PcAgentsConfig.parsePairingUri("theta-pc://other?v=1&data=$b64"))
+        assertNull(PcAgentsConfig.parsePairingUri("theta-pc://pair?v=2&data=$b64"))
+        assertNull(PcAgentsConfig.parsePairingUri("theta-pc://pair?data=$b64&data=$b64"))
+        assertNull(PcAgentsConfig.parsePairingUri("""{"url":[],"token":"demo"}"""))
         assertNotNull(parsed)
         assertEquals("Workstation", parsed!!.name)
         assertEquals("http://100.99.88.77:4590", parsed.url)
@@ -228,6 +235,9 @@ class PcAgentsPluginTest {
         val receivedServerResponses = CopyOnWriteArrayList<JsonObject>()
         val receivedListParams = CopyOnWriteArrayList<JsonObject>()
         var initializedNotified = false
+        val pauseNext = AtomicBoolean(false)
+        val delayedRead = CompletableDeferred<Pair<WebSocket, String>>()
+        val starts = CopyOnWriteArrayList<String>()
 
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -283,14 +293,26 @@ class PcAgentsPluginTest {
                                         webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"data":[{"id":"codex-th-1","name":"Build App","cwd":"D:\\Projects\\demo","status":{"type":"idle"},"updatedAt":1767000100,"source":"vscode"},{"id":"codex-sub-1","name":"Internal review","cwd":"D:\\Projects\\demo","status":{"type":"idle"},"updatedAt":1767000120,"source":{"subAgent":"review"}}]}}""")
                                     }
                                     "model/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"data":[{"id":"gpt-5-codex","displayName":"GPT-5 Codex"}]}}""")
-                                    "thread/read" -> webSocket.send(
+                                    "thread/read" -> when {
+                                        pauseNext.compareAndSet(true, false) -> delayedRead.complete(webSocket to id.toString())
+                                        msg["params"]?.jsonObject?.get("threadId")?.jsonPrimitive?.content == "busy" ->
+                                            webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"thread":{"id":"busy","turns":[]}}}""")
+                                        else -> webSocket.send(
                                         """{"jsonrpc":"2.0","id":$id,"result":{"thread":{"id":"codex-th-1","name":"Build App","cwd":"D:\\Projects\\demo","model":"gpt-5-codex","turns":[{"id":"u1","status":"completed","items":[{"id":"i1","type":"agentMessage","text":"All green"}]}]}}}""",
-                                    )
+                                        )
+                                    }
                                     "thread/resume" -> {
+                                        if (msg["params"]?.jsonObject?.get("threadId")?.jsonPrimitive?.content == "busy") {
+                                            webSocket.send("""{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"active writer"}}""")
+                                            return
+                                        }
                                         webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"thread":{"id":"codex-th-1"}}}""")
                                         webSocket.send("""{"jsonrpc":"2.0","id":"appr-1","method":"item/commandExecution/requestApproval","params":{"threadId":"codex-th-1","turnId":"u2","itemId":"c2","command":"dir"}}""")
                                     }
-                                    "turn/start" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"turn":{"id":"u2","status":"inProgress"}}}""")
+                                    "turn/start" -> {
+                                        starts += text
+                                        webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"turn":{"id":"u2","status":"inProgress"}}}""")
+                                    }
                                     "turn/interrupt" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{}}""")
                                     null -> if (id != null) receivedServerResponses += msg
                                 }
@@ -363,6 +385,17 @@ class PcAgentsPluginTest {
             }
             assertEquals("appr-1", withApproval.pendingApprovals.single().requestIdKey)
 
+            // A stale page cannot write, stop, change model or approve after an A -> B -> A switch.
+            val stale = detail.generation - 1
+            assertTrue(controller.sendMessage(codexKey, "stale", generation = stale).isFailure)
+            assertTrue(controller.interruptSession(codexKey, stale).isFailure)
+            assertTrue(controller.selectModel(codexKey, "other", generation = stale).isFailure)
+            assertTrue(controller.respondApproval(codexKey, "appr-1", "accept", generation = stale).isFailure)
+            val expired = withApproval.pendingApprovals.single().copy()
+            assertTrue(controller.respondApproval(codexKey, "appr-1", "accept", expected = expired,
+                generation = detail.generation).isFailure)
+            assertTrue(receivedServerResponses.isEmpty())
+
             // Respond to approval through tool
             val apprToolRes = tools.getValue("pc_agent_control").call(
                 buildJsonObject {
@@ -378,6 +411,29 @@ class PcAgentsPluginTest {
                 while (receivedServerResponses.isEmpty()) kotlinx.coroutines.delay(25)
             }
             assertEquals("accept", receivedServerResponses.first()["result"]?.jsonObject?.get("decision")?.jsonPrimitive?.contentOrNull)
+
+            // A background read with an unexpected thread id must not replace the selected page.
+            assertTrue(controller.readSessionSnapshot(codexKey.copy(sessionId = "another")).isFailure)
+            assertEquals(codexKey, controller.activeSession.value?.key)
+            assertEquals(detail.generation, controller.activeSession.value?.generation)
+
+            // Hold A's original read, open a desktop-locked B, then return to A before that
+            // response arrives. Neither the older A nor background tools may write into B.
+            pauseNext.set(true)
+            val firstOpen = async { controller.openSession(codexKey) }
+            val (socket, oldId) = withTimeout(5_000L) { delayedRead.await() }
+            val busyKey = codexKey.copy(sessionId = "busy")
+            val busy = controller.openSession(busyKey).getOrThrow()
+            assertTrue(busy.desktopReadOnly)
+            assertTrue(controller.sendMessage(busyKey, "blocked", generation = busy.generation).isFailure)
+            assertTrue(controller.interruptSession(busyKey, busy.generation).isFailure)
+            val latest = controller.openSession(codexKey).getOrThrow()
+            assertTrue(controller.sendMessage(busyKey, "background").isFailure)
+            socket.send("""{"jsonrpc":"2.0","id":$oldId,"result":{"thread":{"id":"codex-th-1","name":"stale"}}}""")
+            assertTrue(withTimeout(5_000L) { firstOpen.await() }.isFailure)
+            assertEquals(latest.generation, controller.activeSession.value?.generation)
+            assertEquals("Build App", controller.activeSession.value?.title)
+            assertTrue(starts.isEmpty())
 
             // Rollout HTTP parsing check
             val rollout = BridgeHttpClient().readCodexRollout(baseUrl, "secret-tok", "codex-th-1", 0)
@@ -470,6 +526,40 @@ class PcAgentsPluginTest {
         assertEquals(MarkdownBlock.Divider, blocks[5])
         assertEquals(MarkdownBlock.CodeBlock("kotlin", "val x = 1"), blocks[6])
         assertEquals(MarkdownBlock.CodeBlock("diff", "+added"), blocks[7])
+    }
+
+    @Test
+    fun acpPromptRequiresAnOpenSocketAndDoesNotWaitForTurnEnd() = runBlocking {
+        val server = MockWebServer()
+        val incoming = kotlinx.coroutines.CompletableDeferred<Pair<WebSocket, JsonObject>>()
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                incoming.complete(webSocket to json.parseToJsonElement(text).jsonObject)
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }).build())
+        server.start()
+        val ws = JsonRpcWebSocketClient("ws://127.0.0.1:" + server.port + "/ws", "demo", this, autoReconnect = false)
+        try {
+            assertTrue(runCatching { AcpProtocol.enqueuePrompt(ws, "sid", "hello") }.isFailure)
+            ws.connect()
+            withTimeout(5000) { ws.connectionState.first { it == WsConnectionState.CONNECTED } }
+            val awaitReply = AcpProtocol.enqueuePrompt(ws, "sid", "hello")
+            val (socket, frame) = withTimeout(5000) { incoming.await() }
+            assertEquals("session/prompt", frame["method"]?.jsonPrimitive?.content)
+            assertEquals("sid", frame["params"]?.jsonObject?.get("sessionId")?.jsonPrimitive?.content)
+            socket.send(buildJsonObject {
+                put("id", frame.getValue("id"))
+                put("jsonrpc", "2.0")
+                put("result", buildJsonObject { put("stopReason", "end_turn") })
+            }.toString())
+            assertEquals("end_turn", withTimeout(5000) { awaitReply() }["stopReason"]?.jsonPrimitive?.content)
+        } finally {
+            ws.close()
+            server.close()
+        }
     }
 
     @Test

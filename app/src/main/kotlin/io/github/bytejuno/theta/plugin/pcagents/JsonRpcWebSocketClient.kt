@@ -144,7 +144,7 @@ class JsonRpcWebSocketClient(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    handleIncomingMessage(text)
+                    if (activeSocket === webSocket && !closedByUser.get()) handleIncomingMessage(text)
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -152,7 +152,8 @@ class JsonRpcWebSocketClient(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    if (activeSocket === webSocket) activeSocket = null
+                    if (activeSocket != null && activeSocket !== webSocket) return
+                    activeSocket = null
                     onDisconnected?.invoke()
                     failPending(IOException("WebSocket closed ($code): $reason"))
                     if (closedByUser.get()) {
@@ -163,7 +164,8 @@ class JsonRpcWebSocketClient(
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (activeSocket === webSocket) activeSocket = null
+                    if (activeSocket != null && activeSocket !== webSocket) return
+                    activeSocket = null
                     onDisconnected?.invoke()
                     val detail = response?.let { "HTTP ${it.code} ${it.message}" } ?: (t.message ?: t.javaClass.simpleName)
                     lastError = detail
@@ -244,7 +246,10 @@ class JsonRpcWebSocketClient(
         method: String,
         params: JsonObject = buildJsonObject {},
         timeoutMs: Long = 20_000L,
-    ): JsonObject {
+    ): JsonObject = enqueue(method, params, timeoutMs).invoke()
+
+    /** Fail synchronously on a closed socket. The returned response must be awaited once. */
+    internal fun enqueue(method: String, params: JsonObject, timeoutMs: Long): suspend () -> JsonObject {
         val socket = activeSocket ?: throw IOException("WebSocket not connected ($url)")
         if (_connectionState.value != WsConnectionState.CONNECTED) {
             throw IOException("WebSocket not ready (${_connectionState.value})")
@@ -264,11 +269,12 @@ class JsonRpcWebSocketClient(
             pending.remove(key)
             throw IOException("Failed to enqueue WebSocket frame for $method")
         }
-        return try {
-            withTimeout(timeoutMs) { deferred.await() }
-        } catch (t: Throwable) {
-            pending.remove(key)
-            throw t
+        return {
+            try {
+                withTimeout(timeoutMs) { deferred.await() }
+            } finally {
+                pending.remove(key, deferred)
+            }
         }
     }
 

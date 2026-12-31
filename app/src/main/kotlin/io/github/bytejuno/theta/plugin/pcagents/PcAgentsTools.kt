@@ -231,7 +231,7 @@ class PcAgentStartTool(private val controller: PcAgentsController) : Tool {
         val model = args["model"]?.jsonPrimitive?.contentOrNull
         val effort = args["effort"]?.jsonPrimitive?.contentOrNull
 
-        val res = controller.createSession(hostId, engine, profileId, cwd, model, effort, prompt)
+        val res = controller.createSession(hostId, engine, profileId, cwd, model, effort, prompt, foreground = false)
         return res.fold(
             onSuccess = { key ->
                 val structured = buildJsonObject {
@@ -277,13 +277,10 @@ class PcAgentSendTool(private val controller: PcAgentsController) : Tool {
         if (message.isEmpty()) return ToolResult("Message cannot be empty.", isError = true, effect = ToolEffect.NONE)
         val steer = args["steer"]?.jsonPrimitive?.booleanOrNull ?: true
 
-        // Ensure target session is loaded before sending
-        if (controller.activeSession.value?.key != key) {
-            controller.openSession(key).getOrElse {
-                return ToolResult("Failed to open session: ${it.message}", isError = true, effect = ToolEffect.NONE)
-            }
+        val snapshot = controller.readSessionSnapshot(key).getOrElse {
+            return ToolResult("Failed to open session: ${it.message}", isError = true, effect = ToolEffect.NONE)
         }
-        return controller.sendMessage(key, message, preferSteer = steer).fold(
+        return controller.sendMessage(key, message, preferSteer = steer, background = snapshot).fold(
             onSuccess = { ToolResult("Sent message to ${key.encode()}.", effect = ToolEffect.APPLIED) },
             onFailure = { ToolResult(it.message ?: "Failed to send message.", isError = true, effect = ToolEffect.UNKNOWN) },
         )

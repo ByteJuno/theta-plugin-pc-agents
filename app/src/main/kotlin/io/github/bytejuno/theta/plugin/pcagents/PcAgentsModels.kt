@@ -76,6 +76,8 @@ data class PendingApproval(
     val options: List<ApprovalOption> = emptyList(),
     val questions: List<UserInputQuestion> = emptyList(),
     val permissionsJson: String? = null,
+    // JSON-RPC IDs can be reused after reconnection. Do not reuse an older form or callback.
+    val instance: String = java.util.UUID.randomUUID().toString(),
 )
 
 data class RemoteModelOption(
@@ -156,6 +158,7 @@ data class RemoteSessionDetailState(
     val availableModes: List<RemoteModeOption> = emptyList(),
     val activeModeId: String = "",
     val rolloutLinesRead: Int = 0,
+    val generation: Long = 0L,
     val lastError: String? = null,
     val statusNotice: String? = null,
 )

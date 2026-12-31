@@ -11,6 +11,7 @@ param(
   [switch]$RotateToken,
   [switch]$SkipFirewall,
   [switch]$SkipAutostart,
+  [switch]$ShowPairingLink,
   [switch]$StartNow
 )
 
@@ -28,7 +29,7 @@ if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ScriptDir
 
-Write-Host "[1/5] Installing bridge dependency (ws)..."
+Write-Host "[1/5] Installing bridge dependencies..."
 npm install --omit=dev | Out-Host
 
 $ConfigDir = Join-Path $env:USERPROFILE ".theta-pc-agents"
@@ -179,8 +180,22 @@ if (-not $SkipAutostart) {
   Write-Host "[4/5] Skipping startup task."
 }
 
-$ConnectHost = if ($ViaPcBridge) { "127.0.0.1" } elseif ($TailscaleIp) { $TailscaleIp } else { "<YOUR_TAILSCALE_IP>" }
-$ConnectUrl = "http://${ConnectHost}:$Port"
+$LanIp = ""
+if ($AllowLan -and !$ViaPcBridge -and !$TailscaleIp) {
+  # Only advertise a private address on the default route when LAN was explicitly enabled.
+  try {
+    $LanIp = Get-NetIPConfiguration -ErrorAction Stop |
+      Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq "Up" } |
+      Sort-Object { $_.NetIPv4Interface.InterfaceMetric } |
+      ForEach-Object { $_.IPv4Address.IPAddress } |
+      Where-Object { $_ -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' } |
+      Select-Object -First 1
+  } catch {
+    Write-Warning "Automatic LAN address detection unavailable."
+  }
+}
+$ConnectHost = if ($ViaPcBridge) { "127.0.0.1" } elseif ($TailscaleIp) { $TailscaleIp } elseif ($LanIp) { $LanIp } else { "" }
+$ConnectUrl = if ($ConnectHost) { "http://${ConnectHost}:$Port" } else { "" }
 $PairPayload = [ordered]@{
   name = $env:COMPUTERNAME
   url = $ConnectUrl
@@ -192,7 +207,7 @@ $PairB64 = [Convert]::ToBase64String($PairBytes).TrimEnd('=').Replace('+', '-').
 $PairUri = "theta-pc://pair?v=1&data=$PairB64"
 
 Write-Host "[5/5] Summary:" -ForegroundColor Green
-Write-Host "  Mode            : $(if ($ViaPcBridge) { "PC Bridge TLS tunnel (adb reverse on $PcBridgeSerial)" } else { "Direct (Tailscale/Loopback)" })"
+Write-Host "  Mode            : $(if ($ViaPcBridge) { "PC Bridge TLS tunnel (adb reverse on $PcBridgeSerial)" } else { "Direct (Tailscale or enabled LAN)" })"
 Write-Host "  Codex CLI       : $(if ($CodexBin) { $CodexBin } else { 'NOT FOUND' })"
 Write-Host "  Antigravity CLI : $(if ($AgyBin) { $AgyBin } else { 'NOT FOUND' })"
 if ($ViaPcBridge) {
@@ -213,8 +228,17 @@ if (-not $CodexBin -or -not $AgyBin) {
   Write-Host "  After installing, re-run this script to refresh config.json paths."
 }
 Write-Host ""
-Write-Host "Copy this pairing link into Theta -> Settings -> PC Agents:" -ForegroundColor Yellow
-Write-Host $PairUri
+if (!$ConnectHost) {
+  Write-Warning "No reachable address. Connect Tailscale and rerun, or rerun with -AllowLan on a trusted private LAN."
+} else {
+  Write-Host "Theta > PC Agents > Scan QR. Keep this pairing code private." -ForegroundColor Yellow
+  $PairUri | node (Join-Path $ScriptDir "pair-qr.mjs")
+  if ($LASTEXITCODE -ne 0) { $ShowPairingLink = $true }
+}
+if ($ShowPairingLink -and $ConnectHost) {
+  Write-Host "Private pairing link for Theta > PC Agents > Paste code:" -ForegroundColor Yellow
+  Write-Host $PairUri
+}
 Write-Host ""
 Write-Host "Manual start command:"
 Write-Host "  node `"$ScriptDir\theta-win-bridge.mjs`" --config `"$ConfigPath`""

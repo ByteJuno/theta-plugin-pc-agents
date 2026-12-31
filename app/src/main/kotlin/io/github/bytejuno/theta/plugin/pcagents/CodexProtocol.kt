@@ -402,12 +402,12 @@ object CodexProtocol {
     fun applyNotification(state: RemoteSessionDetailState, note: JsonRpcNotification): RemoteSessionDetailState {
         val params = note.params
         val noteThreadId = params["threadId"]?.jsonPrimitive?.contentOrNull
-        if (noteThreadId != null && noteThreadId != state.key.sessionId) return state
+        if (noteThreadId != state.key.sessionId) return state
 
         return when (note.method) {
             "turn/started" -> {
                 val turnId = (params["turn"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
-                state.copy(isRunning = true, activeTurnId = turnId ?: state.activeTurnId, desktopReadOnly = false, desktopLockReason = "")
+                state.copy(isRunning = true, activeTurnId = turnId ?: state.activeTurnId)
             }
             "turn/completed" -> {
                 val turn = params["turn"] as? JsonObject

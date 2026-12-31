@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -433,4 +434,17 @@ test('Live smoke test: bridge connects to real codex app-server and agy acp when
   } finally {
     await bridge.stop();
   }
+});
+
+test('pairing QR uses a local renderer and never echoes its input on errors', () => {
+  const renderer = new URL('../pair-qr.mjs', import.meta.url);
+  const input = 'theta-pc://pair?v=1&data=' + Buffer.from('{"token":"mock-only"}').toString('base64url');
+  const render = value => execFileSync(process.execPath, [fileURLToPath(renderer)], {
+    input: value, encoding: 'utf8', stdio: 'pipe',
+  });
+  const rows = render(input).trimEnd().split('\n');
+  assert.ok(rows.length >= 16);
+  assert.ok(rows.every(row => /^[ █▀▄]+$/.test(row) && row.length === rows[0].length));
+  assert.throws(() => render('invalid-private-input'), err =>
+    err.status === 1 && !String(err.stderr).includes('invalid-private-input') && !err.stdout);
 });

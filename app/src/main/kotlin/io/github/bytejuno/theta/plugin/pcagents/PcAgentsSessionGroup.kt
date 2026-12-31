@@ -10,7 +10,7 @@ import io.github.bytejuno.thetacore.sdk.ExternalSessionGroup
 import io.github.bytejuno.thetacore.sdk.ExternalSessionItem
 import io.github.bytejuno.thetacore.sdk.PluginContext
 
-class PcAgentsSessionGroup(
+open class PcAgentsSessionGroup(
     private val ctx: PluginContext,
     private val controller: PcAgentsController,
 ) : ExternalSessionGroup {
