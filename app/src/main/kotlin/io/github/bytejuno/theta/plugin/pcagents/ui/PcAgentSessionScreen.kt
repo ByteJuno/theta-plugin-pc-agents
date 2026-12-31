@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,6 +54,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -374,8 +378,8 @@ fun PcAgentSessionScreen(
             androidx.compose.animation.AnimatedVisibility(
                 visible = !toast.isNullOrBlank(),
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(120)),
             ) {
                 Box(
                     modifier = Modifier
@@ -392,16 +396,17 @@ fun PcAgentSessionScreen(
             androidx.compose.animation.AnimatedVisibility(
                 visible = itemCount > 2 && !isNearBottom,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 10.dp),
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(120)),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(tokens.composerContainer)
                         .border(0.6.dp, tokens.outlineVariant.copy(alpha = 0.45f), CircleShape)
-                        .clickable {
+                        .semantics { contentDescription = "滚动到底部" }
+                        .clickable(role = Role.Button) {
                             scope.launch {
                                 val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                                 listState.animateScrollToItem(target)
@@ -665,9 +670,10 @@ private fun SessionTopBar(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onBack),
+                .semantics { contentDescription = "返回" }
+                .clickable(role = Role.Button, onClick = onBack),
             contentAlignment = Alignment.Center,
         ) {
             BackChevronIcon(tint = tokens.onSurface, size = 20.dp)
@@ -751,9 +757,10 @@ private fun SessionTopBar(
 
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onMoreClick),
+                .semantics { contentDescription = "更多操作" }
+                .clickable(role = Role.Button, onClick = onMoreClick),
             contentAlignment = Alignment.Center,
         ) {
             MoreDotsIcon(tint = tokens.onSurface, size = 20.dp)
@@ -838,9 +845,13 @@ private fun ProcessStepPill(
 
     val containerColor = if (failed) tokens.errorContainer.copy(alpha = 0.7f) else tokens.surfaceContainer
     val contentColor = if (failed) tokens.onErrorContainer else tokens.onSurfaceVariant
-    val borderColor = (if (failed) tokens.error else tokens.outlineVariant).copy(alpha = 0.35f)
     val shape = RoundedCornerShape(14.dp)
-    val arrowRot by animateFloatAsState(if (expanded) 90f else 0f, label = "pill_chevron")
+    val duration = if (expanded) (if (tokens.isHyper) 220 else 200) else 160
+    val arrowRot by animateFloatAsState(
+        if (expanded) 90f else 0f,
+        animationSpec = tween(duration),
+        label = "pill_chevron",
+    )
 
     val hasExpandable = item.text.isNotBlank() || item.detail.isNotBlank()
     val label = when (item.kind) {
@@ -863,13 +874,12 @@ private fun ProcessStepPill(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(containerColor)
-            .border(0.5.dp, borderColor, shape),
+            .background(containerColor),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 40.dp)
+                .heightIn(min = 48.dp)
                 .clickable(enabled = hasExpandable) { expanded = !expanded }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -904,8 +914,8 @@ private fun ProcessStepPill(
 
         AnimatedVisibility(
             visible = expanded && hasExpandable,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = expandVertically(tween(duration)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(duration)) + fadeOut(tween(120)),
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -974,7 +984,8 @@ private fun ProcessStepPill(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { onCopy(item.text) }
+                                        .clickable(enabled = expanded) { onCopy(item.text) }
+                                        .heightIn(min = 48.dp)
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1068,17 +1079,20 @@ private fun PendingApprovalCard(
                 ThetaText("提交回答")
             }
         } else {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            PluginActions {
                 approval.options.forEach { opt ->
                     if (opt.id == "accept" || opt.kind.startsWith("allow")) {
-                        ThetaPrimaryButton(onClick = { onRespond(opt.id, emptyMap()) }) {
+                        ThetaPrimaryButton(
+                            onClick = { onRespond(opt.id, emptyMap()) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
                             ThetaText(opt.label, role = ThetaTextRole.LABEL_MEDIUM)
                         }
                     } else {
-                        ThetaSecondaryButton(onClick = { onRespond(opt.id, emptyMap()) }) {
+                        ThetaSecondaryButton(
+                            onClick = { onRespond(opt.id, emptyMap()) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
                             ThetaText(opt.label, role = ThetaTextRole.LABEL_MEDIUM)
                         }
                     }
@@ -1219,10 +1233,11 @@ private fun FloatingComposerDock(
             if (isRunning) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(tokens.errorContainer)
-                        .clickable(onClick = onStop),
+                        .semantics { contentDescription = "停止生成" }
+                        .clickable(role = Role.Button, onClick = onStop),
                     contentAlignment = Alignment.Center,
                 ) {
                     StopSquareIcon(tint = tokens.error, size = 14.dp)
@@ -1231,7 +1246,7 @@ private fun FloatingComposerDock(
 
             if (sending) {
                 Box(
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     ThetaCircularProgress(size = 18.dp, strokeWidth = 2.dp)
@@ -1239,7 +1254,7 @@ private fun FloatingComposerDock(
             } else if (isSteer) {
                 Box(
                     modifier = Modifier
-                        .height(36.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(if (canSend) tokens.primary else tokens.surfaceContainerHigh)
                         .clickable(enabled = canSend, onClick = onSend)
@@ -1256,10 +1271,11 @@ private fun FloatingComposerDock(
             } else {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (canSend) tokens.primary else tokens.surfaceContainerHigh)
-                        .clickable(enabled = canSend, onClick = onSend),
+                        .semantics { contentDescription = "发送" }
+                        .clickable(role = Role.Button, enabled = canSend, onClick = onSend),
                     contentAlignment = Alignment.Center,
                 ) {
                     SendArrowIcon(

@@ -1,18 +1,19 @@
 package io.github.bytejuno.theta.plugin.pcagents.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,6 +33,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,8 +54,8 @@ import io.github.bytejuno.thetacore.sdk.ui.ThetaFilterChip
 import io.github.bytejuno.thetacore.sdk.ui.ThetaText
 import io.github.bytejuno.thetacore.sdk.ui.ThetaTextRole
 import io.github.bytejuno.thetacore.sdk.ui.ThetaUi
-import kotlinx.coroutines.launch
 import java.util.Calendar
+import kotlinx.coroutines.launch
 
 private sealed interface BrowserRoute {
     data object List : BrowserRoute
@@ -86,35 +90,38 @@ fun PcSessionsBrowserScreen(
     var query by remember { mutableStateOf("") }
     var filterTab by remember { mutableStateOf(SessionFilterTab.ALL) }
 
-    when (val current = route) {
-        is BrowserRoute.Session -> {
-            PcAgentSessionScreen(
-                ctx = ctx,
-                controller = controller,
-                initialKey = current.key,
-                onBack = { route = BrowserRoute.List },
-                onOpenBrowser = { route = BrowserRoute.List },
-            )
-            return
+    val page = Modifier.pluginMotion(route)
+    if (route != BrowserRoute.List) {
+        Box(page) {
+            when (val current = route) {
+                is BrowserRoute.Session -> {
+                    PcAgentSessionScreen(
+                        ctx = ctx,
+                        controller = controller,
+                        initialKey = current.key,
+                        onBack = { route = BrowserRoute.List },
+                        onOpenBrowser = { route = BrowserRoute.List },
+                    )
+                }
+                BrowserRoute.NewSession -> {
+                    NewPcSessionScreen(
+                        ctx = ctx,
+                        controller = controller,
+                        onBack = { route = BrowserRoute.List },
+                    )
+                }
+                BrowserRoute.Desktop -> {
+                    DesktopRemoteLaunchScreen(
+                        ctx = ctx,
+                        controller = controller,
+                        isAntigravity = true,
+                        onBack = { route = BrowserRoute.List },
+                    )
+                }
+                BrowserRoute.List -> Unit
+            }
         }
-        BrowserRoute.NewSession -> {
-            NewPcSessionScreen(
-                ctx = ctx,
-                controller = controller,
-                onBack = { route = BrowserRoute.List },
-            )
-            return
-        }
-        BrowserRoute.Desktop -> {
-            DesktopRemoteLaunchScreen(
-                ctx = ctx,
-                controller = controller,
-                isAntigravity = true,
-                onBack = { route = BrowserRoute.List },
-            )
-            return
-        }
-        BrowserRoute.List -> Unit
+        return
     }
 
     val multiHost = settings.hosts.count { it.enabled } > 1
@@ -138,9 +145,7 @@ fun PcSessionsBrowserScreen(
     val tokens = ThetaUi.tokens
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(tokens.canvas),
+        modifier = page.fillMaxSize().background(tokens.canvas),
     ) {
         // Minimalist top bar
         Row(
@@ -152,9 +157,10 @@ fun PcSessionsBrowserScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onBack),
+                    .semantics { contentDescription = "返回" }
+                    .clickable(role = Role.Button, onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
                 BackChevronIcon(tint = tokens.onSurface, size = 20.dp)
@@ -174,9 +180,10 @@ fun PcSessionsBrowserScreen(
             }
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .clickable(enabled = !loading) { scope.launch { controller.refreshAllHosts() } },
+                    .semantics { contentDescription = "刷新会话" }
+                    .clickable(role = Role.Button, enabled = !loading) { scope.launch { controller.refreshAllHosts() } },
                 contentAlignment = Alignment.Center,
             ) {
                 if (loading) ThetaCircularProgress(size = 16.dp, strokeWidth = 1.8.dp)
@@ -186,7 +193,8 @@ fun PcSessionsBrowserScreen(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(tokens.primary)
-                    .clickable { route = BrowserRoute.NewSession }
+                    .clickable(role = Role.Button) { route = BrowserRoute.NewSession }
+                    .heightIn(min = 48.dp)
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -208,8 +216,8 @@ fun PcSessionsBrowserScreen(
                     .fillMaxWidth()
                     .clip(shape)
                     .background(tokens.surfaceContainer)
-                    .border(0.5.dp, tokens.outlineVariant.copy(alpha = 0.3f), shape)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(start = 14.dp, end = if (query.isEmpty()) 14.dp else 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -234,9 +242,10 @@ fun PcSessionsBrowserScreen(
                 if (query.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .clickable { query = "" },
+                            .semantics { contentDescription = "清空搜索" }
+                            .clickable(role = Role.Button) { query = "" },
                         contentAlignment = Alignment.Center,
                     ) {
                         CloseIcon(tint = tokens.onSurfaceVariant, size = 13.dp)
@@ -268,10 +277,10 @@ fun PcSessionsBrowserScreen(
             )
         }
 
-        // Grouped sessions list
+        val results = Modifier.weight(1f).fillMaxWidth().pluginMotion(filterTab)
         if (sections.isEmpty()) {
             Box(
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                modifier = results.padding(16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 ThetaEmptyStateCard(
@@ -289,7 +298,7 @@ fun PcSessionsBrowserScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = results,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -370,31 +379,37 @@ private fun BrowserSessionRow(
                 text = summary.title,
                 role = ThetaTextRole.BODY_MEDIUM,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (meta.isNotBlank()) {
-                ThetaText(
-                    text = meta,
-                    role = ThetaTextRole.LABEL_SMALL,
-                    color = tokens.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    ThetaText(
+                        text = badgeText,
+                        role = ThetaTextRole.LABEL_SMALL,
+                        color = badgeFg,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                if (meta.isNotBlank()) {
+                    ThetaText(
+                        text = meta,
+                        role = ThetaTextRole.LABEL_SMALL,
+                        color = tokens.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        }
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(badgeBg)
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-        ) {
-            ThetaText(
-                text = badgeText,
-                role = ThetaTextRole.LABEL_SMALL,
-                color = badgeFg,
-                fontWeight = FontWeight.Medium,
-            )
         }
         ChevronRightIcon(tint = tokens.onSurfaceVariant, size = 13.dp)
     }
