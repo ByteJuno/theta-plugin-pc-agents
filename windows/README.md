@@ -1,6 +1,6 @@
 # Windows 桥接端使用说明 (`theta-win-bridge.mjs`)
 
-零 npm 冗余依赖（仅使用 `ws ^8.18.0`），在 Windows 本机托管 `codex app-server --stdio` 与 `agy acp --stdio`（或自定义 ACP 引擎），为手机端 Theta 提供稳定、断线不中断任务的 JSON-RPC 2.0 通道。
+使用 `ws` 提供通信，使用 `qrcode-generator` 在本地生成配对码。在 Windows 本机托管 `codex app-server --stdio` 与 `agy acp --stdio`（或自定义 ACP 引擎），为手机端 Theta 提供稳定、断线不中断任务的 JSON-RPC 2.0 通道。
 
 ## 1. 一键安装与启动
 
@@ -16,6 +16,10 @@
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\windows\install-windows.ps1 -StartNow
   ```
+
+在 Theta 的 PC Agents 页面点「扫码连接」，扫描安装脚本的输出，核对地址后确认。终端过窄或字体显示不完整时，加 `-ShowPairingLink` 运行脚本，改用「粘贴配对码」。两种输出均包含长期令牌，请勿转发、录屏或保留在共享日志里。二维码在本地生成。
+
+脚本优先选用已启用的 PC Bridge 隧道或 Tailscale 地址。只有显式使用 `-AllowLan` 且没有 Tailscale 地址时，才会尝试选择默认网关对应的局域网地址。请仅在可信私网开启此选项，未找到可用地址时不会显示无效二维码。
 
 - **常用可选参数**：
   - `-Port 4590`：修改监听端口

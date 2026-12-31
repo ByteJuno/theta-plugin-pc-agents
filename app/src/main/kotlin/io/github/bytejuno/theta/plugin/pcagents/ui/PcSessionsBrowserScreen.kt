@@ -82,6 +82,7 @@ fun PcSessionsBrowserScreen(
     controller: PcAgentsController,
     onBack: () -> Unit,
 ) {
+    val native = io.github.bytejuno.theta.plugin.pcagents.LocalPcHost.current
     var route by remember { mutableStateOf<BrowserRoute>(BrowserRoute.List) }
     val sessions by controller.sessions.collectAsState()
     val settings by controller.settings.collectAsState()
@@ -320,7 +321,7 @@ fun PcSessionsBrowserScreen(
                                 BrowserSessionRow(
                                     summary = s,
                                     showHost = multiHost,
-                                    onClick = { route = BrowserRoute.Session(s.key) },
+                                    onClick = { if (native != null) native.select(s.key.encode()) else route = BrowserRoute.Session(s.key) },
                                 )
                             }
                         }

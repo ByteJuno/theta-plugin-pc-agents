@@ -93,7 +93,12 @@ fun PcAgentsSettingsScreen(
     PluginPage(route) { current ->
         when (current) {
             SettingsRoute.HOME -> {
-                var pairingInput by remember { mutableStateOf("") } // not saveable (contains token)
+                val pairing = remember {
+                    // Older hosts still provide the manual connection form.
+                    try { io.github.bytejuno.thetacore.sdk.ui.LocalThetaPairing }
+                    catch (_: NoClassDefFoundError) { null }
+                }?.current
+                var pairingInput by remember { mutableStateOf("") }
                 var importing by remember { mutableStateOf(false) }
 
                 ThetaSettingsPage(
@@ -116,41 +121,39 @@ fun PcAgentsSettingsScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            ThetaText(
-                                text = "在 Windows 运行 install-windows.ps1 后，粘贴生成的 theta-pc:// 配对链接：",
-                                role = ThetaTextRole.BODY_SMALL,
-                                color = ThetaUi.tokens.onSurfaceVariant,
-                            )
-                            ThetaTextField(
-                                value = pairingInput,
-                                onValueChange = { pairingInput = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                placeholder = { ThetaText("theta-pc://pair?v=1&data=...") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                            )
-                            PluginActions {
-                                ThetaPrimaryButton(
-                                    onClick = {
-                                        importing = true
-                                        scope.launch {
-                                            val res = controller.importPairingUri(pairingInput)
-                                            importing = false
-                                            res.fold(
-                                                onSuccess = {
-                                                    pairingInput = ""
-                                                    feedback = "已添加并连接 ${it.name}"
-                                                },
-                                                onFailure = { feedback = it.message ?: "配对失败" },
-                                            )
-                                        }
-                                    },
-                                    enabled = !importing && pairingInput.isNotBlank(),
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                ) {
-                                    if (importing) ThetaCircularProgress(size = 16.dp)
-                                    else ThetaText("一键导入配对", fontWeight = FontWeight.Medium)
+                            fun connect(raw: String) {
+                                importing = true
+                                scope.launch {
+                                    val res = controller.importPairingUri(raw)
+                                    importing = false
+                                    pairingInput = ""
+                                    feedback = res.fold(
+                                        onSuccess = { host ->
+                                            val state = controller.hostStatuses.value.firstOrNull { it.hostId == host.id }
+                                            when {
+                                                state?.bridgeOnline == true -> "已连接 " + host.name
+                                                state?.lastError != null -> "已保存 " + host.name + "，暂时无法连接，请检查电脑端服务和网络"
+                                                else -> "已保存 " + host.name + "，请查看主机连接状态"
+                                            }
+                                        },
+                                        onFailure = { "无法导入配对码，请检查 Windows 端配置" },
+                                    )
                                 }
+                            }
+                            ThetaText("在 Windows 运行安装脚本，扫描终端中的配对码。", role = ThetaTextRole.BODY_SMALL,
+                                color = ThetaUi.tokens.onSurfaceVariant)
+                            if (pairing != null) {
+                                pairing.Actions(!importing, { raw ->
+                                    io.github.bytejuno.theta.plugin.pcagents.PcAgentsConfig.parsePairingUri(raw)?.url
+                                }, ::connect)
+                            } else {
+                                ThetaTextField(value = pairingInput, onValueChange = { pairingInput = it },
+                                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation())
+                                ThetaPrimaryButton(onClick = { connect(pairingInput) },
+                                    enabled = !importing && pairingInput.isNotBlank()) { ThetaText("导入配对码") }
+                            }
+                            PluginActions {
                                 ThetaSecondaryButton(
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     onClick = {
@@ -168,7 +171,7 @@ fun PcAgentsSettingsScreen(
                     if (settings.hosts.isEmpty()) {
                         ThetaEmptyStateCard(
                             title = "还没有 Windows 主机",
-                            message = "先在电脑上运行 bridge 安装脚本，粘贴配对串或手动添加 Tailscale IP。",
+                            message = "扫码、粘贴配对码或手动添加主机。",
                             actionLabel = "查看 Windows 配置向导",
                             onAction = { route = SettingsRoute.WINDOWS_GUIDE },
                         )

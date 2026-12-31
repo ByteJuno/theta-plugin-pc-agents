@@ -1,5 +1,13 @@
 package io.github.bytejuno.theta.plugin.pcagents.ui
 
+import io.github.bytejuno.thetacore.sdk.RemoteActionIcon
+import io.github.bytejuno.theta.plugin.pcagents.LocalPcHost
+import io.github.bytejuno.theta.plugin.pcagents.nativeMessage
+import io.github.bytejuno.theta.plugin.pcagents.nativeApproval
+import io.github.bytejuno.theta.plugin.pcagents.PcAgentsSessionGroup
+import io.github.bytejuno.thetacore.sdk.RemoteConversation
+import io.github.bytejuno.thetacore.sdk.RemoteConversationActions
+import io.github.bytejuno.thetacore.sdk.RemoteChatAction
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -120,8 +128,9 @@ fun PcAgentSessionScreen(
     val state by controller.activeSession.collectAsState()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    var activeKey by remember(initialKey) { mutableStateOf(initialKey) }
-    var draft by remember(activeKey) { mutableStateOf("") }
+    val activeKey = initialKey
+    val native = LocalPcHost.current
+    var draft by remember(activeKey) { controller.draftFor(activeKey) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showDiffSheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
@@ -168,7 +177,7 @@ fun PcAgentSessionScreen(
     }
 
     LaunchedEffect(activeKey, skipInitialOpen) {
-        if (!skipInitialOpen) {
+        if (!skipInitialOpen && !controller.consumeCreated(activeKey)) {
             controller.openSession(activeKey)
         }
     }
@@ -185,7 +194,7 @@ fun PcAgentSessionScreen(
     var initialScrolled by remember(activeKey) { mutableStateOf(false) }
 
     LaunchedEffect(itemCount, current?.isRunning) {
-        if (itemCount > 0) {
+        if (native == null && itemCount > 0) {
             if (!initialScrolled) {
                 listState.scrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
                 initialScrolled = true
@@ -199,7 +208,47 @@ fun PcAgentSessionScreen(
     val engineName = if (activeKey.engine == AgentEngineKind.CODEX) "Codex" else "Antigravity"
     val folderName = current?.cwd?.substringAfterLast('\\')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 
-    Column(
+    if (native != null) {
+        val key = activeKey
+        val messages = remember(current?.items) { current?.items.orEmpty().map { it.nativeMessage() } }
+        val approvals = remember(current?.pendingApprovals, current?.generation) {
+            current?.pendingApprovals.orEmpty().map { request ->
+                request.nativeApproval { choice, answers ->
+                    controller.respondApproval(key, request.requestIdKey, choice, answers,
+                        expected = request, generation = current?.generation).getOrThrow()
+                }
+            }
+        }
+        val canPrompt = current != null && (!current.isRunning || key.engine == AgentEngineKind.CODEX)
+        native.Conversation(
+            RemoteConversation(
+                sessionId = key.encode(), title = current?.title.orEmpty().ifBlank { engineName },
+                subtitle = listOfNotNull(current?.hostName, engineName.takeUnless { it.equals(current?.activeModelId, true) }).joinToString(" · "),
+                messages = messages, approvals = approvals, draft = draft,
+                loading = current == null || current.loading, running = current?.isRunning == true,
+                busy = current?.sending == true, readOnly = current?.desktopReadOnly == true,
+                notice = actionFeedback ?: current?.statusNotice.orEmpty(), error = current?.lastError.orEmpty(),
+                model = current?.activeModelId.orEmpty(),
+                details = listOfNotNull(current?.cwd, current?.activeEffort, current?.activeModeId),
+            ),
+            RemoteConversationActions(
+                edit = { draft = it },
+                send = if (!canPrompt) null else { text ->
+                    controller.sendMessage(key, text, generation = current.generation, restoreDraft = true).getOrThrow()
+                    if (draft == text) draft = ""
+                },
+                stop = { controller.interruptSession(key, generation = current?.generation).getOrThrow() },
+                refresh = { scope.launch { controller.openSession(key) } },
+                configure = if (current?.availableModels.isNullOrEmpty()) null else ({ showModelSheet = true }),
+                create = { native.select(PcAgentsSessionGroup.ENTRY_NEW_SESSION) },
+                shortcuts = buildList {
+                    if (!current?.diffText.isNullOrBlank()) add(RemoteChatAction("查看本回合 Diff", writes = false, icon = RemoteActionIcon.CHANGES) { showDiffSheet = true })
+                    add(RemoteChatAction("全部会话", writes = false, icon = RemoteActionIcon.SESSIONS) { native.select(PcAgentsSessionGroup.ENTRY_BROWSE_ALL) })
+                    add(RemoteChatAction("桌面实时视图", writes = true, icon = RemoteActionIcon.DESKTOP) { overlay = SessionOverlay.DESKTOP })
+                },
+            ),
+        )
+    } else Column(
         modifier = page
             .fillMaxSize()
             .background(tokens.canvas)
@@ -449,7 +498,7 @@ fun PcAgentSessionScreen(
     }
 
     // Model & Effort Sheet
-    if (showModelSheet && current != null) {
+    if (showModelSheet && current != null && !current.desktopReadOnly && !current.loading) {
         ThetaBottomSheet(onDismissRequest = { showModelSheet = false }) {
             Column(
                 modifier = Modifier
@@ -483,7 +532,7 @@ fun PcAgentSessionScreen(
                                 selected = eff == current.activeEffort,
                                 onClick = {
                                     scope.launch {
-                                        controller.selectModel(activeKey, selectedModel.id, eff)
+                                        controller.selectModel(activeKey, selectedModel.id, eff, current.generation)
                                             .onSuccess { actionFeedback = "推理强度：$eff" }
                                             .onFailure { actionFeedback = it.message }
                                     }
@@ -504,7 +553,7 @@ fun PcAgentSessionScreen(
                             val nextEffort = m.supportedEfforts.firstOrNull { it == current.activeEffort }
                                 ?: m.supportedEfforts.firstOrNull()
                             scope.launch {
-                                controller.selectModel(activeKey, m.id, nextEffort)
+                                controller.selectModel(activeKey, m.id, nextEffort, current.generation)
                                     .onSuccess { actionFeedback = "已切换模型：${m.name}" }
                                     .onFailure { actionFeedback = it.message }
                             }
@@ -1318,6 +1367,7 @@ fun NewPcSessionScreen(
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val native = LocalPcHost.current
     val opened = createdKey
     if (opened != null) {
         PcAgentSessionScreen(
@@ -1479,7 +1529,12 @@ fun NewPcSessionScreen(
                     )
                     busy = false
                     res.fold(
-                        onSuccess = { createdKey = it },
+                        onSuccess = {
+                            if (native == null) createdKey = it else {
+                                controller.markCreated(it)
+                                native.select(it.encode())
+                            }
+                        },
                         onFailure = { errorMsg = it.message ?: "创建会话失败" },
                     )
                 }

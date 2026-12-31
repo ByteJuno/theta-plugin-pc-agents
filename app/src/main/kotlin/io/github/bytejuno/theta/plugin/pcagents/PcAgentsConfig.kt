@@ -104,12 +104,18 @@ object PcAgentsConfig {
         }
     }
 
-    fun parsePairingUri(rawInput: String): ParsedPairingPayload? {
+    fun parsePairingUri(rawInput: String): ParsedPairingPayload? =
+        runCatching { decodePairing(rawInput) }.getOrNull()
+
+    private fun decodePairing(rawInput: String): ParsedPairingPayload? {
         val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return null
+        if (trimmed.length !in 1..8192) return null
         val jsonText = when {
             trimmed.startsWith("theta-pc://") -> {
                 val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+                if (uri.rawAuthority != "pair" || uri.rawFragment != null || uri.rawPath.orEmpty().isNotEmpty()) return null
+                val version = uri.rawQuery.orEmpty().split('&').filter { it.startsWith("v=") }
+                if (version.isNotEmpty() && version != listOf("v=1")) return null
                 val dataParam = uri.rawQuery
                     ?.split('&')
                     ?.mapNotNull { kv ->
@@ -117,7 +123,7 @@ object PcAgentsConfig {
                         if (idx <= 0) null
                         else kv.substring(0, idx) to URLDecoder.decode(kv.substring(idx + 1), Charsets.UTF_8)
                     }
-                    ?.firstOrNull { it.first == "data" }
+                    ?.singleOrNull { it.first == "data" }
                     ?.second
                     ?: return null
                 runCatching {
@@ -134,9 +140,11 @@ object PcAgentsConfig {
 
         val obj = runCatching { json.parseToJsonElement(jsonText).jsonObject }.getOrNull() ?: return null
         val rawUrl = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val address = URI(rawUrl)
+        if (address.rawQuery != null || address.rawFragment != null || address.port == 0 || address.port > 65535) return null
         val url = normalizeBaseUrl(rawUrl)
         val token = obj["token"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        if (url.isEmpty() || token.isEmpty()) return null
+        if (url.isEmpty() || token.isEmpty() || token.any { it.isISOControl() }) return null
         val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "Windows PC" }
         val defaultCwd = obj["defaultCwd"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val mode = when (obj["mode"]?.jsonPrimitive?.contentOrNull?.lowercase()) {

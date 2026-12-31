@@ -20,7 +20,12 @@ class PcAgentsPlugin : ThetaPlugin {
         controller = ctrl
         ctx.onCleanup { ctrl.shutdownForDisable() }
         ctx.register(PcAgentsSettingsPage(ctx, ctrl))
-        ctx.register(PcAgentsSessionGroup(ctx, ctrl))
+        val sessions: io.github.bytejuno.thetacore.sdk.ExternalSessionGroup = try {
+            NativePcSessions(ctx, ctrl)
+        } catch (_: NoClassDefFoundError) {
+            PcAgentsSessionGroup(ctx, ctrl)
+        }
+        ctx.register(sessions)
         buildPcAgentsTools(ctrl).forEach { ctx.register(it) }
         ctrl.initializeAsync()
     }
