@@ -168,12 +168,13 @@ fun PcSessionsBrowserScreen(
             Column(modifier = Modifier.weight(1f)) {
                 ThetaText(
                     text = "全部会话",
+                    color = tokens.onSurface,
                     role = ThetaTextRole.TITLE_MEDIUM,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
                 ThetaText(
-                    text = "${filtered.size} 条${if (settings.hideSubagentThreads) " · 已隐藏子 Agent" else ""}",
+                    text = if (settings.hideSubagentThreads) "仅主会话 · ${filtered.size} 条" else "${filtered.size} 条",
                     role = ThetaTextRole.LABEL_SMALL,
                     color = tokens.onSurfaceVariant,
                 )
@@ -377,6 +378,7 @@ private fun BrowserSessionRow(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             ThetaText(
                 text = summary.title,
+                color = tokens.onSurface,
                 role = ThetaTextRole.BODY_MEDIUM,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,

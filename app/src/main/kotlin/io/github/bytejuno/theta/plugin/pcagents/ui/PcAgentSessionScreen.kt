@@ -460,6 +460,7 @@ fun PcAgentSessionScreen(
             ) {
                 ThetaText(
                     text = "选择模型",
+                    color = tokens.onSurface,
                     role = ThetaTextRole.TITLE_MEDIUM,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -529,7 +530,7 @@ fun PcAgentSessionScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    ThetaText("本回合改动 Diff", role = ThetaTextRole.TITLE_MEDIUM, fontWeight = FontWeight.SemiBold)
+                    ThetaText("本回合改动 Diff", role = ThetaTextRole.TITLE_MEDIUM, color = tokens.onSurface, fontWeight = FontWeight.SemiBold)
                     ThetaTonalButton(onClick = {
                         copyToClipboard(ctx, current.diffText, "Diff")
                         actionFeedback = "已复制 Diff"
@@ -563,6 +564,7 @@ fun PcAgentSessionScreen(
             ) {
                 ThetaText(
                     text = "会话操作",
+                    color = tokens.onSurface,
                     role = ThetaTextRole.TITLE_MEDIUM,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1021,12 +1023,18 @@ private fun PendingApprovalCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             ThetaStatusBadge(label = "需要确认", positive = false)
-            ThetaText(approval.title, role = ThetaTextRole.TITLE_SMALL, fontWeight = FontWeight.SemiBold)
+            ThetaText(
+                approval.title,
+                role = ThetaTextRole.TITLE_SMALL,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.onSurface,
+            )
         }
         if (approval.detail.isNotBlank()) {
             Box(
@@ -1052,7 +1060,7 @@ private fun PendingApprovalCard(
         }
         if (approval.kind == ApprovalKind.CODEX_USER_INPUT) {
             approval.questions.forEach { q ->
-                ThetaText(q.question.ifBlank { q.header }, role = ThetaTextRole.LABEL_MEDIUM)
+                ThetaText(q.question.ifBlank { q.header }, role = ThetaTextRole.LABEL_MEDIUM, color = tokens.onSurface)
                 if (q.options.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1130,6 +1138,7 @@ private fun SessionEmptyWelcome(
         Spacer(Modifier.height(12.dp))
         ThetaText(
             text = if (readOnly) "只读实时追踪中" else "准备就绪",
+            color = tokens.onSurface,
             role = ThetaTextRole.TITLE_LARGE,
             fontWeight = FontWeight.SemiBold,
         )
