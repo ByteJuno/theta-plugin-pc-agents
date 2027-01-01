@@ -41,6 +41,8 @@ data class RemoteMessageItem(
     val detail: String = "",
     val status: String = "",
     val exitCode: Int? = null,
+    // Only desktop rollout requests carry this key. RPC item IDs are a separate namespace.
+    val rolloutCallKey: String? = null,
 )
 
 enum class ApprovalKind {

@@ -600,65 +600,99 @@ object CodexProtocol {
     /**
      * Parses read-only Codex rollout JSONL lines so desktop-locked active threads remain observable.
      */
-    fun parseRolloutLines(lines: List<String>, startIndex: Int = 0): List<RemoteMessageItem> {
-        val result = mutableListOf<RemoteMessageItem>()
+    fun parseRolloutLines(
+        lines: List<String>,
+        startIndex: Int = 0,
+        previous: List<RemoteMessageItem> = emptyList(),
+    ): List<RemoteMessageItem> {
+        val limit = 200
+        val rows = ArrayDeque(previous.takeLast(limit))
         lines.forEachIndexed { offset, line ->
-            val obj = runCatching { json.parseToJsonElement(line).jsonObject }.getOrNull() ?: return@forEachIndexed
+            val obj = runCatching { json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return@forEachIndexed
+            val payload = obj["payload"] as? JsonObject ?: return@forEachIndexed
             val rowId = "rollout-${startIndex + offset}"
-            val topType = obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val payload = obj["payload"] as? JsonObject
-
-            when (topType) {
+            val type = payload.field("type")
+            when (obj.field("type")) {
                 "event_msg" -> {
-                    val evType = payload?.get("type")?.jsonPrimitive?.contentOrNull.orEmpty()
-                    when (evType) {
-                        "user_message" -> {
-                            val msg = payload?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (msg.isNotBlank()) result += RemoteMessageItem(rowId, RemoteItemKind.USER, msg)
-                        }
-                        "agent_message" -> {
-                            val msg = payload?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (msg.isNotBlank()) result += RemoteMessageItem(rowId, RemoteItemKind.ASSISTANT, msg)
-                        }
+                    val message = payload.field("message")
+                    when (type) {
+                        "user_message" -> if (message.isNotBlank()) rows += RemoteMessageItem(rowId, RemoteItemKind.USER, message)
+                        "agent_message" -> if (message.isNotBlank()) rows += RemoteMessageItem(rowId, RemoteItemKind.ASSISTANT, message)
                         "agent_reasoning" -> {
-                            val msg = payload?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (msg.isNotBlank()) result += RemoteMessageItem(rowId, RemoteItemKind.REASONING, msg, title = "思考过程")
+                            val text = payload.field("text")
+                            if (text.isNotBlank()) rows += RemoteMessageItem(rowId, RemoteItemKind.REASONING, text, title = "思考过程")
                         }
                     }
                 }
-                "response_item" -> {
-                    val pType = payload?.get("type")?.jsonPrimitive?.contentOrNull.orEmpty()
-                    when (pType) {
-                        "message" -> {
-                            val role = payload?.get("role")?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val text = (payload?.get("content") as? JsonArray).orEmpty().mapNotNull { c ->
-                                (c as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
-                            }.joinToString("\n").trim()
-                            if (text.isNotBlank() && role == "assistant") {
-                                result += RemoteMessageItem(rowId, RemoteItemKind.ASSISTANT, text)
-                            } else if (text.isNotBlank() && role == "user") {
-                                result += RemoteMessageItem(rowId, RemoteItemKind.USER, text)
-                            }
+                "response_item" -> when (type) {
+                    "message" -> {
+                        val kind = when (payload.field("role")) {
+                            "assistant" -> RemoteItemKind.ASSISTANT
+                            "user" -> RemoteItemKind.USER
+                            else -> return@forEachIndexed
                         }
-                        "function_call" -> {
-                            val name = payload?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val args = payload?.get("arguments")?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (name.isNotBlank()) {
-                                result += RemoteMessageItem(rowId, RemoteItemKind.TOOL, args.take(2000), title = name)
-                            }
-                        }
-                        "function_call_output" -> {
-                            val out = payload?.get("output")?.jsonPrimitive?.contentOrNull
-                                ?: payload?.get("output")?.toString().orEmpty()
-                            if (out.isNotBlank()) {
-                                result += RemoteMessageItem(rowId, RemoteItemKind.COMMAND, out.take(3000), title = "工具输出")
-                            }
-                        }
+                        val text = (payload["content"] as? JsonArray).orEmpty().mapNotNull { c ->
+                            (c as? JsonObject)?.field("text")?.takeIf(String::isNotEmpty)
+                        }.joinToString("\n").trim()
+                        if (text.isNotBlank()) rows += RemoteMessageItem(rowId, kind, text)
                     }
+                    "function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output" ->
+                        rows.addRolloutTool(rowId, type, payload)
                 }
             }
+            // A single bridge page can contain 500 lines. Expire calls as we go so
+            // a late result is not lost when its request falls outside the window.
+            if (rows.size > limit) rows.removeFirst()
         }
-        return result
+        return rows
+    }
+
+    private fun JsonObject.field(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
+
+    private fun JsonElement?.displayValue(): String = when (this) {
+        null -> ""
+        is JsonPrimitive -> contentOrNull.orEmpty()
+        else -> toString()
+    }
+
+    private fun MutableList<RemoteMessageItem>.addRolloutTool(rowId: String, type: String, payload: JsonObject) {
+        val family = type.removeSuffix("_output")
+        val key = (payload["call_id"] as? JsonPrimitive)?.takeIf {
+            it.isString && it.content.isNotBlank() && it.content.length <= 256
+        }
+            ?.let { "$family:${it.content}" }
+        if (type == family) {
+            val args = payload[if (family == "function_call") "arguments" else "input"].displayValue()
+            val name = payload.field("name").ifBlank { "工具调用" }
+            val duplicate = key?.let { indexOfFirst { row -> row.rolloutCallKey == key } } ?: -1
+            if (duplicate >= 0 && this[duplicate].status == "running") {
+                this[duplicate] = this[duplicate].copy(status = "")
+            }
+            add(RemoteMessageItem(rowId, RemoteItemKind.TOOL, args.take(2000), title = name,
+                status = if (key != null && duplicate < 0) "running" else "", rolloutCallKey = key))
+            return
+        }
+
+        // Match only an unambiguous pending request from this session, even across polls.
+        // Missing, duplicate and evicted IDs must never overwrite another tool's details.
+        val index = key?.let { indices.singleOrNull { i -> this[i].rolloutCallKey == key } }
+        val output = payload["output"]
+        val text = output.displayValue().take(3000)
+        val metadata = (payload["metadata"] ?: (output as? JsonObject)?.get("metadata")) as? JsonObject
+        val code = ((payload["exit_code"] ?: metadata?.get("exit_code")) as? JsonPrimitive)?.intOrNull
+        val error = (payload["is_error"] as? JsonPrimitive)?.booleanOrNull
+        val reported = payload.field("status").lowercase()
+        val status = when {
+            error == true || (code != null && code != 0) -> "failed"
+            reported in setOf("failed", "cancelled", "rejected", "error") -> "failed"
+            error == false || code == 0 || reported == "completed" -> "completed"
+            else -> "" // Receiving output alone does not prove success.
+        }
+        if (index != null && this[index].status == "running") {
+            this[index] = this[index].copy(detail = text, status = status, exitCode = code)
+        } else if (text.isNotBlank() || status.isNotEmpty()) {
+            add(RemoteMessageItem(rowId, RemoteItemKind.COMMAND, text, title = "工具输出", status = status, exitCode = code))
+        }
     }
 
     private fun upsertItem(list: List<RemoteMessageItem>, item: RemoteMessageItem): List<RemoteMessageItem> {

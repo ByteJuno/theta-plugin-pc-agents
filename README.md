@@ -78,7 +78,7 @@ codex app-server --listen ws://0.0.0.0:4500 --ws-auth capability-token --ws-toke
 ## 日常使用（4 种会话方式）
 
 1. **手机原生新建 / 续聊**：左滑打开 Theta 侧栏 → **PC Agents** → **+ 新建电脑会话**，选择主机、引擎（Codex / Antigravity）、浏览 Windows 项目目录（可见 Git 分支与改动数）并发送指令。流式思考、工具调用、命令输出、Diff 与审批卡均原生渲染。
-2. **接管 Codex 桌面端会话**：空闲历史会话可直接续聊，写回同一份 `%USERPROFILE%\.codex\`；桌面端正在运行中的会话会自动标记为 **只读追踪**（轮询 rollout 文件避免撞锁），桌面端跑完释放锁后自动解锁。
+2. **接管 Codex 桌面端会话**：空闲历史会话可直接续聊，写回同一份 `%USERPROFILE%\.codex\`；桌面端正在运行中的会话会自动标记为 **只读追踪**（轮询 rollout 文件避免撞锁），桌面端跑完释放锁后自动解锁。只读追踪时，同一次工具调用的参数和结果默认共用一行，点开可看详情。缺少编号、编号冲突或请求已移出最近 200 条记录时，结果单独显示。仅凭返回内容无法判断成败时保留未知状态。
 3. **接管 Antigravity 桌面端 (App 2.0) 活窗口**：在 Windows Antigravity 桌面端开启 `Settings → Environments → Enable Remote Control`，然后从 Theta 侧栏进入 **Antigravity 桌面实时视图**（内置浏览器持久化 Cookie）。若在电脑端使用 `agy --hub` / `agy CLI`，则直接与插件 ACP 列表互通。
 4. **让手机 Theta AI 调度电脑**：在任意聊天、悬浮球或定时任务中直接说「看看电脑 Codex 刚才改了什么，再让 Antigravity 跑一下测试并汇报」，Theta 会自动调用 `pc_agent_*` 工具链完成编排。
 
