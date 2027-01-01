@@ -879,19 +879,14 @@ class PcAgentsController(
                     val chunk = bridgeHttp.readCodexRollout(cfg.baseUrl, token, key.sessionId, afterLine)
                     checkOwner(generation)
                     if (chunk.found && chunk.lines.isNotEmpty()) {
-                        val parsed = CodexProtocol.parseRolloutLines(chunk.lines, afterLine)
-                        afterLine += chunk.lines.size
+                        val start = afterLine
                         updateActive(key, generation) { st ->
-                            val merged = if (st.rolloutLinesRead == 0 && st.items.isNotEmpty() && parsed.isEmpty()) {
-                                st.items
-                            } else {
-                                st.items + parsed
-                            }
                             st.copy(
-                                items = merged.takeLast(200),
-                                rolloutLinesRead = afterLine,
+                                items = CodexProtocol.parseRolloutLines(chunk.lines, start, st.items),
+                                rolloutLinesRead = start + chunk.lines.size,
                             )
                         }
+                        afterLine += chunk.lines.size
                     }
                     // Periodically probe whether desktop lock has been released
                     if (afterLine > 0) {

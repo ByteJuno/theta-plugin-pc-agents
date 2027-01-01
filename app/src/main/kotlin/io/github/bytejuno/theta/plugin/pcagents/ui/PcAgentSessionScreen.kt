@@ -995,9 +995,14 @@ private fun ProcessStepPill(
                         )
                     }
                     else -> {
-                        if (item.detail.isNotBlank()) {
+                        // For paired desktop calls the output lives in detail. Keep it scrollable
+                        // and copyable on hosts using this fallback instead of native chat.
+                        val paired = item.rolloutCallKey != null && item.detail.isNotBlank()
+                        val description = if (paired) item.text else item.detail
+                        val output = if (paired) item.detail else item.text
+                        if (description.isNotBlank()) {
                             ThetaText(
-                                text = item.detail,
+                                text = description,
                                 modifier = Modifier.padding(horizontal = 12.dp),
                                 role = ThetaTextRole.LABEL_SMALL,
                                 color = tokens.onSurfaceVariant,
@@ -1005,7 +1010,7 @@ private fun ProcessStepPill(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (item.text.isNotBlank()) {
+                        if (output.isNotBlank()) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1019,7 +1024,7 @@ private fun ProcessStepPill(
                             ) {
                                 SelectionContainer {
                                     BasicText(
-                                        text = item.text,
+                                        text = output,
                                         style = TextStyle(
                                             color = tokens.onSurface,
                                             fontFamily = FontFamily.Monospace,
@@ -1036,7 +1041,7 @@ private fun ProcessStepPill(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = expanded) { onCopy(item.text) }
+                                        .clickable(enabled = expanded) { onCopy(output) }
                                         .heightIn(min = 48.dp)
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
