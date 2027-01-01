@@ -4,6 +4,9 @@ import io.github.bytejuno.thetacore.sdk.RemoteActionIcon
 import io.github.bytejuno.theta.plugin.pcagents.LocalPcHost
 import io.github.bytejuno.theta.plugin.pcagents.nativeMessage
 import io.github.bytejuno.theta.plugin.pcagents.nativeApproval
+import io.github.bytejuno.theta.plugin.pcagents.pcTimeline
+import io.github.bytejuno.theta.plugin.pcagents.toolState
+import io.github.bytejuno.thetacore.sdk.RemoteToolState
 import io.github.bytejuno.theta.plugin.pcagents.PcAgentsSessionGroup
 import io.github.bytejuno.thetacore.sdk.RemoteConversation
 import io.github.bytejuno.thetacore.sdk.RemoteConversationActions
@@ -54,6 +57,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -191,9 +195,9 @@ fun PcAgentSessionScreen(
             layout.totalItemsCount <= 1 || lastVisible >= layout.totalItemsCount - 2
         }
     }
-    var initialScrolled by remember(activeKey) { mutableStateOf(false) }
+    var initialScrolled by remember(activeKey, current?.generation) { mutableStateOf(false) }
 
-    LaunchedEffect(itemCount, current?.isRunning) {
+    LaunchedEffect(activeKey, current?.generation, itemCount, current?.isRunning) {
         if (native == null && itemCount > 0) {
             if (!initialScrolled) {
                 listState.scrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
@@ -360,16 +364,24 @@ fun PcAgentSessionScreen(
                 )
             } else {
                 val items = current.items
+                var expanded by remember(activeKey, current.generation) { mutableStateOf(emptySet<String>()) }
+                val rows = remember(items, expanded) { pcTimeline(items, expanded) }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 ) {
-                    itemsIndexed(items, key = { _, it -> it.id }) { idx, item ->
-                        val prevKind = if (idx > 0) items[idx - 1].kind else null
+                    itemsIndexed(rows, key = { _, row -> row.key }) { idx, row ->
+                        val item = items[row.index]
+                        val prevKind = rows.getOrNull(idx - 1)?.let { items[it.index].kind }
                         val topGap = timelineTopGap(prevKind, item.kind)
                         if (topGap > 0.dp) Spacer(Modifier.height(topGap))
-                        when (item.kind) {
+                        if (row.summary != null) {
+                            val open = row.key in expanded
+                            ProcessSummary(row.summary, row.failed, open) {
+                                expanded = if (open) expanded - row.key else expanded + row.key
+                            }
+                        } else when (item.kind) {
                             RemoteItemKind.USER -> UserMessageBubble(item)
                             RemoteItemKind.ASSISTANT -> AssistantMessageBlock(
                                 item = item,
@@ -379,24 +391,27 @@ fun PcAgentSessionScreen(
                                 },
                             )
                             RemoteItemKind.STATUS -> StatusNoticeLine(item.text)
-                            else -> ProcessStepPill(
-                                item = item,
-                                onCopy = { text ->
-                                    copyToClipboard(ctx, text, item.title.ifBlank { "Output" })
-                                    actionFeedback = "已复制输出"
-                                },
-                            )
+                            else -> key(activeKey, current.generation) {
+                                ProcessStepPill(
+                                    item = item,
+                                    onCopy = { text ->
+                                        copyToClipboard(ctx, text, item.title.ifBlank { "Output" })
+                                        actionFeedback = "已复制输出"
+                                    },
+                                )
+                            }
                         }
                     }
 
                     if (current.pendingApprovals.isNotEmpty()) {
-                        itemsIndexed(current.pendingApprovals, key = { _, it -> "appr-${it.requestIdKey}" }) { _, approval ->
+                        itemsIndexed(current.pendingApprovals, key = { _, it -> "appr-${it.instance}" }) { _, approval ->
                             Spacer(Modifier.height(14.dp))
                             PendingApprovalCard(
                                 approval = approval,
                                 onRespond = { optId, answers ->
                                     scope.launch {
-                                        controller.respondApproval(activeKey, approval.requestIdKey, optId, answers)
+                                        controller.respondApproval(activeKey, approval.requestIdKey, optId, answers,
+                                            expected = approval, generation = current.generation)
                                             .onFailure { actionFeedback = "审批发送失败：${it.message}" }
                                     }
                                 },
@@ -881,22 +896,35 @@ private fun StatusNoticeLine(text: String) {
 }
 
 @Composable
+private fun ProcessSummary(label: String, failed: Boolean, expanded: Boolean, toggle: () -> Unit) {
+    val tokens = ThetaUi.tokens
+    val color = if (failed) tokens.error else tokens.onSurfaceVariant
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClickLabel = if (expanded) "收起步骤" else "展开步骤", onClick = toggle)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ToolIcon(tint = color, size = 14.dp)
+        ThetaText(label, modifier = Modifier.weight(1f, fill = false), role = ThetaTextRole.LABEL_MEDIUM,
+            color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        ChevronRightIcon(tint = color, size = 13.dp, rotationDegrees = if (expanded) 90f else 0f)
+    }
+}
+
+@Composable
 private fun ProcessStepPill(
     item: RemoteMessageItem,
     onCopy: (String) -> Unit,
 ) {
     val tokens = ThetaUi.tokens
     var expanded by remember(item.id) { mutableStateOf(false) }
-    val failed = (item.exitCode != null && item.exitCode != 0) ||
-        item.status.equals("failed", ignoreCase = true) ||
-        item.status.equals("error", ignoreCase = true)
-    val running = item.status.equals("in_progress", ignoreCase = true) ||
-        item.status.equals("inProgress", ignoreCase = true) ||
-        item.status.equals("running", ignoreCase = true) ||
-        item.status.equals("pending", ignoreCase = true)
-
-    val containerColor = if (failed) tokens.errorContainer.copy(alpha = 0.7f) else tokens.surfaceContainer
-    val contentColor = if (failed) tokens.onErrorContainer else tokens.onSurfaceVariant
+    val state = item.toolState()
+    val failed = state == RemoteToolState.FAILED
+    val running = state == RemoteToolState.RUNNING
+    val containerColor = if (expanded) tokens.surfaceContainer else Color.Transparent
+    val contentColor = if (failed) tokens.error else tokens.onSurfaceVariant
     val shape = RoundedCornerShape(14.dp)
     val duration = if (expanded) (if (tokens.isHyper) 220 else 200) else 160
     val arrowRot by animateFloatAsState(
@@ -932,8 +960,8 @@ private fun ProcessStepPill(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable(enabled = hasExpandable) { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .clickable(enabled = hasExpandable, role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = if (expanded) 12.dp else 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -955,6 +983,8 @@ private fun ProcessStepPill(
             if (statusChip.isNotBlank()) {
                 ThetaText(
                     text = statusChip,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     role = ThetaTextRole.LABEL_SMALL,
                     color = if (failed) tokens.error else tokens.onSurfaceVariant,
                 )
@@ -1066,7 +1096,7 @@ private fun PendingApprovalCard(
     onRespond: (optionId: String, answers: Map<String, String>) -> Unit,
 ) {
     val tokens = ThetaUi.tokens
-    val answers = remember(approval.requestIdKey) { mutableStateMapOf<String, String>() }
+    val answers = remember(approval.instance) { mutableStateMapOf<String, String>() }
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier

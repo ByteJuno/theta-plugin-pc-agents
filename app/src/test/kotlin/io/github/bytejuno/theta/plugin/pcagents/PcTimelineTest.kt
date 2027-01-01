@@ -1,0 +1,94 @@
+package io.github.bytejuno.theta.plugin.pcagents
+
+import io.github.bytejuno.theta.plugin.pcagents.RemoteItemKind.*
+import io.github.bytejuno.thetacore.sdk.RemoteToolState
+import org.junit.Assert.*
+import org.junit.Test
+
+class PcTimelineTest {
+    private val shot = RemoteMessageItem("same", TOOL, "first", title = "截取屏幕", status = "completed")
+    private val command = RemoteMessageItem("same", COMMAND, "second", exitCode = 1)
+    private val reply = RemoteMessageItem("a", ASSISTANT, "回答")
+    private val user = RemoteMessageItem("u", USER, "提问")
+    private val thought = RemoteMessageItem("r", REASONING, "思考")
+    private fun rows(vararg items: RemoteMessageItem) = pcTimeline(items.toList(), emptySet())
+
+    @Test fun waitsForFirstNonBlankAssistantText() {
+        for (text in listOf("", "  \n\t")) {
+            val before = rows(user, shot, command, reply.copy(text = text))
+            assertEquals((0..3).toList(), before.map { it.index })
+            assertTrue(before.all { it.summary == null })
+        }
+        val ready = rows(user, shot, command, reply.copy(text = "好"))
+        assertEquals(listOf(0, 1, 3), ready.map { it.index })
+        assertEquals("2 次调用 · 1 次未成功", ready[1].summary)
+        assertTrue(ready[1].failed)
+    }
+
+    @Test fun laterTurnCannotCloseUnansweredStepsOrNewWorkAfterReply() {
+        val result = rows(user, shot, user, command, reply, shot, thought)
+        assertEquals(listOf(3), result.filter { it.summary != null }.map { it.index })
+        assertEquals((0..6).toList(), result.map { it.index })
+        assertTrue(rows(user, shot, reply, command, reply)[3].failed)
+    }
+
+    @Test fun duplicateIdsKeepExactSourceIndexesAcrossDeltas() {
+        val items = listOf(user, shot, command, reply, user, shot, command, reply)
+        val closed = pcTimeline(items, emptySet())
+        val open = setOf(closed[4].key)
+        val visible = pcTimeline(items, open)
+        assertEquals(listOf(0, 1, 3, 4, 5, 5, 6, 7), visible.map { it.index })
+        assertEquals(visible.size, visible.distinctBy { it.key }.size)
+        assertEquals("second", items[visible[6].index].text)
+        assertEquals(visible, pcTimeline(items.dropLast(1) + reply.copy(text = "回答仍在继续"), open))
+        assertEquals(closed, pcTimeline(items, emptySet()))
+    }
+
+    @Test fun runningUnknownAndNoticesStayVisibleEvenWithAnswer() {
+        val result = rows(shot, shot.copy(status = "inProgress"), command,
+            shot.copy(status = "", detail = "output only"), shot.copy(kind = STATUS),
+            thought.copy(status = "pending"), reply)
+        assertEquals((0..6).toList(), result.map { it.index })
+        assertEquals(listOf(0, 2), result.filter { it.summary != null }.map { it.index })
+        assertEquals(listOf(2), result.filter { it.failed }.map { it.index })
+    }
+
+    @Test fun oneHeaderForFilesPlansToolsCommandsAndThoughts() {
+        val items = listOf(thought, shot.copy(kind = FILE_CHANGE), shot.copy(kind = PLAN),
+            shot, command.copy(exitCode = 0), reply)
+        val closed = pcTimeline(items, emptySet())
+        assertEquals(2, closed.size)
+        assertEquals("4 次工具调用 · 1 段思考", closed.first().summary)
+        val open = pcTimeline(items, setOf(closed.first().key))
+        assertEquals(items.indices.toList(), open.drop(1).map { it.index })
+        assertTrue(open.none { it.failed })
+    }
+
+    @Test fun thoughtDetailClosesOnceWhenReplyArrives() {
+        val before = rows(thought).single()
+        val closed = rows(thought, reply).first()
+        assertNull(closed.summary)
+        assertNotEquals(before.key, closed.key)
+        assertEquals(closed, rows(thought, reply.copy(text = "更多")).first())
+        assertEquals("2 段思考", rows(thought, thought, reply).first().summary)
+    }
+
+    @Test fun explicitFailureWinsAndUnreportedOutputIsNotSuccess() {
+        assertEquals(RemoteToolState.FAILED, command.copy(status = "done").toolState())
+        for (status in listOf("failed", "ERROR", "cancelled", "canceled", "rejected")) {
+            assertEquals(RemoteToolState.FAILED, shot.copy(exitCode = 0, status = status).toolState())
+        }
+        assertEquals(RemoteToolState.SUCCEEDED, shot.copy(exitCode = 0, status = "pending").toolState())
+        assertEquals(RemoteToolState.RUNNING, shot.copy(status = "IN_PROGRESS").toolState())
+        assertEquals(RemoteToolState.UNKNOWN, shot.copy(status = "").toolState())
+    }
+
+    @Test fun longHistoryWithRepeatedIdsKeepsDistinctKeys() {
+        val items = List(10_000) { shot } + reply
+        val closed = pcTimeline(items, emptySet())
+        assertEquals(2, closed.size)
+        val open = pcTimeline(items, setOf(closed.first().key))
+        assertEquals(items.size + 1, open.distinctBy { it.key }.size)
+        assertEquals(items.lastIndex, open.last().index)
+    }
+}

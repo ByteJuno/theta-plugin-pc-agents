@@ -2,6 +2,17 @@ package io.github.bytejuno.theta.plugin.pcagents
 
 import io.github.bytejuno.thetacore.sdk.*
 
+internal fun RemoteMessageItem.toolState(): RemoteToolState {
+    if (exitCode != null && exitCode != 0) return RemoteToolState.FAILED
+    val reported = when (status.lowercase()) {
+        "failed", "error", "cancelled", "canceled", "rejected" -> return RemoteToolState.FAILED
+        "completed", "success", "succeeded", "done" -> RemoteToolState.SUCCEEDED
+        "running", "in_progress", "inprogress", "pending" -> RemoteToolState.RUNNING
+        else -> RemoteToolState.UNKNOWN
+    }
+    return if (exitCode == 0) RemoteToolState.SUCCEEDED else reported
+}
+
 internal fun RemoteMessageItem.nativeMessage(): RemoteChatItem {
     val type = when (kind) {
         RemoteItemKind.USER -> RemoteChatKind.USER
@@ -10,14 +21,8 @@ internal fun RemoteMessageItem.nativeMessage(): RemoteChatItem {
         RemoteItemKind.STATUS -> RemoteChatKind.NOTICE
         else -> RemoteChatKind.TOOL
     }
-    val result = when {
-        (exitCode != null && exitCode != 0) || status.lowercase() in setOf("failed", "error", "cancelled", "rejected") -> RemoteToolState.FAILED
-        exitCode == 0 || status.lowercase() in setOf("completed", "success", "succeeded", "done") -> RemoteToolState.SUCCEEDED
-        status.lowercase() in setOf("running", "in_progress", "inprogress", "pending") -> RemoteToolState.RUNNING
-        else -> RemoteToolState.UNKNOWN
-    }
     return RemoteChatItem(id, type, text, title, listOfNotNull(detail.takeIf(String::isNotBlank),
-        status.takeIf(String::isNotBlank), exitCode?.let { "Exit $it" }).joinToString("\n"), result)
+        status.takeIf(String::isNotBlank), exitCode?.let { "Exit $it" }).joinToString("\n"), toolState())
 }
 
 internal fun PendingApproval.nativeApproval(
