@@ -13,23 +13,46 @@ class PcTimelineTest {
     private val thought = RemoteMessageItem("r", REASONING, "思考")
     private fun rows(vararg items: RemoteMessageItem) = pcTimeline(items.toList(), emptySet())
 
-    @Test fun waitsForFirstNonBlankAssistantText() {
+    @Test fun liveAndAnsweredGroupsStayOneLineUntilExpanded() {
+        var liveKey: String? = null
         for (text in listOf("", "  \n\t")) {
             val before = rows(user, shot, command, reply.copy(text = text))
-            assertEquals((0..3).toList(), before.map { it.index })
-            assertTrue(before.all { it.summary == null })
+            assertEquals(listOf(0, 1, 3), before.map { it.index })
+            assertEquals("2 次调用 · 1 次失败", before[1].summary)
+            assertTrue(before[1].failed)
+            liveKey = before[1].key
         }
         val ready = rows(user, shot, command, reply.copy(text = "好"))
         assertEquals(listOf(0, 1, 3), ready.map { it.index })
-        assertEquals("2 次调用 · 1 次未成功", ready[1].summary)
+        assertEquals("2 次调用 · 1 次失败", ready[1].summary)
         assertTrue(ready[1].failed)
+        assertNotEquals(liveKey, ready[1].key)
+    }
+
+    @Test fun aSingleToolCallUsesOneSummaryAndExpandsToItsOriginalRow() {
+        val live = rows(user, shot.copy(status = "running"))
+        assertEquals(listOf(0, 1), live.map { it.index })
+        assertEquals("1 项操作进行中 · 1 次调用", live.last().summary)
+        assertTrue(live.last().running)
+        assertEquals("1 项操作进行中 · 1 次调用", pcTimeline(
+            listOf(user, shot.copy(status = "running")), setOf(live.last().key),
+        ).first { it.summary != null }.summary)
+        val expanded = pcTimeline(listOf(user, shot.copy(status = "running")), setOf(live.last().key))
+        assertEquals(listOf(0, 1, 1), expanded.map { it.index })
+        assertNull(expanded.last().summary)
+        assertEquals("same", expanded.last().key.substringAfter(':'))
+
+        val answer = rows(user, shot, reply).first { it.summary != null }
+        assertEquals("已完成 1 项工具调用", answer.summary)
+        assertNotEquals(live.last().key, answer.key)
     }
 
     @Test fun laterTurnCannotCloseUnansweredStepsOrNewWorkAfterReply() {
         val result = rows(user, shot, user, command, reply, shot, thought)
-        assertEquals(listOf(3), result.filter { it.summary != null }.map { it.index })
-        assertEquals((0..6).toList(), result.map { it.index })
-        assertTrue(rows(user, shot, reply, command, reply)[3].failed)
+        assertEquals(listOf(1, 3, 5), result.filter { it.summary != null }.map { it.index })
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), result.map { it.index })
+        assertTrue(command.toolState() == RemoteToolState.FAILED)
+        assertTrue(result[3].failed)
     }
 
     @Test fun duplicateIdsKeepExactSourceIndexesAcrossDeltas() {
@@ -44,13 +67,22 @@ class PcTimelineTest {
         assertEquals(closed, pcTimeline(items, emptySet()))
     }
 
-    @Test fun runningUnknownAndNoticesStayVisibleEvenWithAnswer() {
+    @Test fun activeUnknownAndFailedStepsShareASummaryWithoutLosingStatus() {
         val result = rows(shot, shot.copy(status = "inProgress"), command,
             shot.copy(status = "", detail = "output only"), shot.copy(kind = STATUS),
             thought.copy(status = "pending"), reply)
-        assertEquals((0..6).toList(), result.map { it.index })
-        assertEquals(listOf(0, 2), result.filter { it.summary != null }.map { it.index })
-        assertEquals(listOf(2), result.filter { it.failed }.map { it.index })
+        assertEquals(listOf(0, 4, 5, 6), result.map { it.index })
+        assertEquals(listOf(0), result.filter { it.summary != null }.map { it.index })
+        assertTrue(result.first().running)
+        assertTrue(result.first().failed)
+        assertTrue(result.first().summary.orEmpty().contains("进行中"))
+        assertTrue(result.first().summary.orEmpty().contains("状态未知"))
+        val expanded = pcTimeline(
+            listOf(shot, shot.copy(status = "inProgress"), command, shot.copy(status = "", detail = "output only"),
+                shot.copy(kind = STATUS), thought.copy(status = "pending"), reply),
+            setOf(result.first().key),
+        )
+        assertEquals(listOf(0, 0, 1, 2, 3, 4, 5, 6), expanded.map { it.index })
     }
 
     @Test fun oneHeaderForFilesPlansToolsCommandsAndThoughts() {
@@ -58,7 +90,7 @@ class PcTimelineTest {
             shot, command.copy(exitCode = 0), reply)
         val closed = pcTimeline(items, emptySet())
         assertEquals(2, closed.size)
-        assertEquals("4 次工具调用 · 1 段思考", closed.first().summary)
+        assertEquals("已完成 4 项工具调用 · 1 段思考", closed.first().summary)
         val open = pcTimeline(items, setOf(closed.first().key))
         assertEquals(items.indices.toList(), open.drop(1).map { it.index })
         assertTrue(open.none { it.failed })

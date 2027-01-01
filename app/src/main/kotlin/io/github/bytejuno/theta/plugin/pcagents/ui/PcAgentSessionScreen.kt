@@ -378,7 +378,7 @@ fun PcAgentSessionScreen(
                         if (topGap > 0.dp) Spacer(Modifier.height(topGap))
                         if (row.summary != null) {
                             val open = row.key in expanded
-                            ProcessSummary(row.summary, row.failed, open) {
+                            ProcessSummary(row.summary, row.failed, row.running, open) {
                                 expanded = if (open) expanded - row.key else expanded + row.key
                             }
                         } else when (item.kind) {
@@ -896,7 +896,7 @@ private fun StatusNoticeLine(text: String) {
 }
 
 @Composable
-private fun ProcessSummary(label: String, failed: Boolean, expanded: Boolean, toggle: () -> Unit) {
+private fun ProcessSummary(label: String, failed: Boolean, running: Boolean, expanded: Boolean, toggle: () -> Unit) {
     val tokens = ThetaUi.tokens
     val color = if (failed) tokens.error else tokens.onSurfaceVariant
     Row(
@@ -906,7 +906,8 @@ private fun ProcessSummary(label: String, failed: Boolean, expanded: Boolean, to
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ToolIcon(tint = color, size = 14.dp)
+        if (running) ThetaCircularProgress(size = 13.dp, strokeWidth = 1.6.dp)
+        else ToolIcon(tint = color, size = 14.dp)
         ThetaText(label, modifier = Modifier.weight(1f, fill = false), role = ThetaTextRole.LABEL_MEDIUM,
             color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
         ChevronRightIcon(tint = color, size = 13.dp, rotationDegrees = if (expanded) 90f else 0f)
@@ -947,6 +948,7 @@ private fun ProcessStepPill(
         failed -> "失败"
         running -> "进行中"
         item.kind == RemoteItemKind.COMMAND && item.exitCode == 0 -> "完成"
+        item.kind != RemoteItemKind.REASONING && item.toolState() == RemoteToolState.UNKNOWN -> "状态未知"
         else -> ""
     }
 
